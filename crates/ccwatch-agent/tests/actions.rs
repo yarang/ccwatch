@@ -1,7 +1,16 @@
 //! 원격 조작 통합 테스트 (docs/tasks/m3.md §9 "Agent integration", unix 전용).
 //!
-//! 살아 있는 프로세스를 상대로 합니다. `/bin/sleep`을 `<임시>/claude`로 복사해
+//! 살아 있는 프로세스를 상대로 합니다. 현재 시험 실행 파일을 `<임시>/claude`로
+//! 하드 링크(파일 시스템이 다르면 복사)해 `fake_claude_sleeper` 진입점으로
 //! 시작합니다(프로세스 이름이 `claude`인 가짜 Claude Code 세션).
+//!
+//! `/bin/sleep`을 복사하지 않는 이유:
+//! - macOS(Apple Silicon): `/bin/sleep`은 Apple 서명 `arm64e` 플랫폼 바이너리라
+//!   임시 경로로 복사해 실행하면 AMFI가 `SIGKILL (Code Signature Invalid / Launch
+//!   Constraint Violation)`으로 죽입니다.
+//! - Linux(Ubuntu 25.10+/26.04 `uutils` coreutils 등): `/bin/sleep`이 multicall
+//!   바이너리라 `claude` 이름으로 실행하면 `coreutils: unknown program 'claude'`로
+//!   즉시 종료합니다.
 //!
 //! - 검증을 통과한 kill은 성공하고 프로세스가 사라집니다.
 //! - 시작 시각이 1초만 달라도, `claude`가 아니면, 세션이 다르면 거절하고 프로세스는
@@ -20,13 +29,18 @@
 
 #![cfg(unix)]
 
+use std::ffi::OsStr;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::time::Duration;
+use std::time::Instant;
 
 use ccwatch_agent::AgentOptions;
 use ccwatch_agent::actions::ActionExecutor;
@@ -65,6 +79,24 @@ const HOST: &str = "mac-b";
 const PATIENCE: Duration = Duration::from_secs(30);
 /// 화면이 보내야 하는 머리글입니다.
 const UI_HEADER: (&str, &str) = ("x-requested-with", "ccwatch");
+/// 가짜 `claude` 자식 프로세스에 동작 모드를 알리는 환경 변수입니다.
+const FAKE_CLAUDE_ENV: &str = "CCWATCH_TEST_FAKE_CLAUDE";
+const FAKE_CLAUDE_SLEEP: &str = "sleep";
+const FAKE_CLAUDE_EXIT: &str = "exit";
+
+/// [`Fixture::claude`]가 자기 자신을 `claude` 이름으로 다시 띄워 실행하는 진입점입니다.
+///
+/// 일반 `cargo test`에서는 환경 변수가 없으므로 아무것도 하지 않고 바로 통과합니다.
+#[test]
+fn fake_claude_sleeper() {
+    match std::env::var_os(FAKE_CLAUDE_ENV).as_deref() {
+        Some(value) if value == OsStr::new(FAKE_CLAUDE_SLEEP) => {
+            std::thread::sleep(Duration::from_secs(300));
+        }
+        Some(value) if value == OsStr::new(FAKE_CLAUDE_EXIT) => {}
+        _ => {}
+    }
+}
 
 fn at(secs: i64) -> Timestamp {
     Timestamp::from_unix_secs(secs).expect("valid timestamp")
@@ -76,26 +108,49 @@ fn chmod(path: &Path, mode: u32) {
 }
 
 /// 살아 있는 동안만 쓰는 자식 프로세스입니다. 버리면 죽입니다.
-struct ChildGuard(Option<Child>);
+struct ChildGuard {
+    child: Option<Child>,
+    started: i64,
+}
 
 impl ChildGuard {
-    fn spawn(command: &mut Command) -> Self {
-        let child = command.spawn().expect("spawn");
-        Self(Some(child))
+    /// 자식을 띄우고 프로세스 표에서 기대하는 정체(`expect_claude`)로 보일 때까지
+    /// 기다립니다.
+    fn spawn_observable(command: &mut Command, expect_claude: bool) -> Self {
+        let mut child = command.spawn().expect("spawn");
+        let pid = i32::try_from(child.id()).expect("pid fits");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let started = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                panic!(
+                    "test child pid {pid} exited early with {status} before becoming observable"
+                );
+            }
+            if let Some(info) = ccwatch_proc::proc_info(pid)
+                && ccwatch_proc::is_claude(&info) == expect_claude
+            {
+                break i64::try_from(info.start_unix_secs).expect("secs fit");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for test child pid {pid} (expect_claude={expect_claude}) to become observable; last proc_info={:?}",
+                ccwatch_proc::proc_info(pid),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        Self {
+            child: Some(child),
+            started,
+        }
     }
 
     fn pid(&self) -> u32 {
-        self.0.as_ref().expect("running").id()
+        self.child.as_ref().expect("running").id()
     }
 
     /// 이 프로세스의 시작 시각(유닉스 초)입니다.
     fn started(&self) -> i64 {
-        i64::try_from(
-            ccwatch_proc::proc_info(i32::try_from(self.pid()).expect("pid fits"))
-                .expect("readable")
-                .start_unix_secs,
-        )
-        .expect("secs fit")
+        self.started
     }
 
     /// 아직 살아 있는지입니다. 프로세스 표에서 봅니다(자식을 거두지 않습니다).
@@ -106,7 +161,7 @@ impl ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
+        if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -116,12 +171,16 @@ impl Drop for ChildGuard {
 /// 시험 하나의 임시 공간입니다.
 struct Fixture {
     dir: tempfile::TempDir,
+    /// 가짜 `claude` 실행 파일과 그것을 담는 임시 디렉터리입니다. 한 번만 만들고
+    /// 덮어쓰지 않아 여러 자식이 안전하게 공유합니다.
+    claude_bin: OnceLock<(tempfile::TempDir, PathBuf)>,
 }
 
 impl Fixture {
     fn new() -> Self {
         Self {
             dir: tempfile::tempdir().expect("temp dir"),
+            claude_bin: OnceLock::new(),
         }
     }
 
@@ -129,18 +188,52 @@ impl Fixture {
         self.dir.path()
     }
 
-    /// `/bin/sleep`을 `<임시>/claude`로 복사해 시작합니다. 프로세스 이름이 `claude`인
-    /// 가짜 Claude Code 세션입니다.
+    /// 이름이 `claude`인 가짜 실행 파일의 경로입니다. 한 번 만든 뒤 덮어쓰지 않습니다.
+    fn claude_binary(&self) -> &Path {
+        let (_, path) = self.claude_bin.get_or_init(|| {
+            let exe = std::env::current_exe().expect("current test executable");
+            let target_tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+            if std::fs::create_dir_all(target_tmp).is_ok()
+                && let Ok(bin_dir) = tempfile::tempdir_in(target_tmp)
+            {
+                let path = bin_dir.path().join("claude");
+                if std::fs::hard_link(&exe, &path).is_ok() {
+                    return (bin_dir, path);
+                }
+            }
+            let bin_dir = tempfile::tempdir().expect("temp dir for fake claude");
+            let path = bin_dir.path().join("claude");
+            std::fs::copy(&exe, &path).expect("copy test binary as fake claude");
+            chmod(&path, 0o755);
+            (bin_dir, path)
+        });
+        path.as_path()
+    }
+
+    /// 프로세스 이름이 `claude`인 가짜 Claude Code 세션을 시작합니다.
     fn claude(&self) -> ChildGuard {
-        let path = self.path().join("claude");
-        std::fs::copy("/bin/sleep", &path).expect("copy /bin/sleep");
-        chmod(&path, 0o755);
-        ChildGuard::spawn(Command::new(path).arg("300"))
+        let mut cmd = Command::new(self.claude_binary());
+        cmd.env(FAKE_CLAUDE_ENV, FAKE_CLAUDE_SLEEP)
+            .args([
+                "--exact",
+                "fake_claude_sleeper",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        ChildGuard::spawn_observable(&mut cmd, true)
     }
 
     /// 이름이 `sleep`인 프로세스입니다(`claude`가 아닙니다).
     fn plain_sleep(&self) -> ChildGuard {
-        ChildGuard::spawn(Command::new("/bin/sleep").arg("300"))
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("300")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        ChildGuard::spawn_observable(&mut cmd, false)
     }
 
     /// 실행기가 읽는 세션 레지스트리입니다.
@@ -173,7 +266,7 @@ impl Fixture {
             timing: ActionTiming {
                 kill: Timing {
                     poll: Duration::from_millis(100),
-                    term_polls: 10,
+                    term_polls: 20,
                     kill_polls: 5,
                 },
                 resume_settle: extra.resume_settle,
@@ -431,16 +524,17 @@ async fn the_envelope_table_is_the_second_source_for_the_session() {
     // 없습니다.
     let other = fx.claude();
     let other_pid = other.pid();
+    let other_started = other.started();
     recent
         .lock()
         .expect("lock")
-        .record(other_pid, Some(at(other.started() + 5)), SESSION);
+        .record(other_pid, Some(at(other_started + 5)), SESSION);
     let result = executor
         .execute(&action(
             ActionKind::Kill,
             &nonce("h"),
             Some(other_pid),
-            Some(other.started()),
+            Some(other_started),
             SESSION,
         ))
         .await;
@@ -499,6 +593,69 @@ async fn a_pid_that_is_not_running_is_rejected() {
     let result = executor
         .execute(&action(ActionKind::Kill, &nonce("k"), None, None, SESSION))
         .await;
+    assert_eq!(detail(&result), "pid not running");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_zombie_process_is_rejected_as_not_running() {
+    struct ZombieGuard(Option<Child>);
+    impl Drop for ZombieGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    let fx = Fixture::new();
+    let child = ZombieGuard(Some(
+        Command::new(fx.claude_binary())
+            .env(FAKE_CLAUDE_ENV, FAKE_CLAUDE_EXIT)
+            .args([
+                "--exact",
+                "fake_claude_sleeper",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn exiting fake claude"),
+    ));
+    let pid = child.0.as_ref().expect("child").id();
+    // 자식이 종료해 좀비 상태가 될 때까지 기다리되 거두지 않습니다(`WNOWAIT`).
+    let id = libc::id_t::from(pid);
+    loop {
+        let mut siginfo: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc =
+            unsafe { libc::waitid(libc::P_PID, id, &mut siginfo, libc::WEXITED | libc::WNOWAIT) };
+        if rc == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        panic!("waitid(WEXITED | WNOWAIT) failed for pid {pid}: {err}");
+    }
+
+    fx.registry_entry(pid, SESSION);
+    let executor = fx.executor(Extra::kill());
+    let now = Timestamp::now().unix_timestamp();
+    let result = executor
+        .execute(&action(
+            ActionKind::Kill,
+            &nonce("z"),
+            Some(pid),
+            Some(now),
+            SESSION,
+        ))
+        .await;
+    drop(child);
+
+    assert_eq!(result.status, ActionOutcome::Rejected, "{result:?}");
     assert_eq!(detail(&result), "pid not running");
 }
 

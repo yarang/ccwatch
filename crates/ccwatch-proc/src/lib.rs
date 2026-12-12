@@ -289,9 +289,32 @@ mod platform {
         Some(String::from_utf8_lossy(&buffer[..end]).into_owned())
     }
 
+    /// `proc_bsdinfo`를 [`ProcInfo`]로 바꿉니다.
+    ///
+    /// 이미 끝난 좀비(`SZOMB`)이거나 이름이 비어 있으면 살아 있는 프로세스가 아니므로
+    /// `None`입니다.
+    pub(super) fn from_bsdinfo(
+        info: &libc::proc_bsdinfo,
+        path: impl FnOnce() -> Option<String>,
+    ) -> Option<ProcInfo> {
+        if info.pbi_status == libc::SZOMB {
+            return None;
+        }
+        let name = c_string(&info.pbi_name).or_else(|| c_string(&info.pbi_comm))?;
+        Some(ProcInfo {
+            ppid: i32::try_from(info.pbi_ppid).ok()?,
+            start_unix_secs: info.pbi_start_tvsec,
+            name: name.to_owned(),
+            path: path(),
+            // `pbi_uid`는 실제 uid입니다. 다른 사용자의 프로세스도 이 값은 읽힙니다.
+            uid: info.pbi_uid,
+        })
+    }
+
     /// `proc_pidinfo(PROC_PIDTBSDINFO)`와 `proc_pidpath`로 프로세스를 읽습니다.
     ///
-    /// 프로세스가 없으면 `proc_pidinfo`가 0을 돌려줍니다(`ESRCH`).
+    /// 프로세스가 없으면 `proc_pidinfo`가 0을 돌려줍니다(`ESRCH`). 이미 끝난
+    /// 좀비(`SZOMB`)도 살아 있지 않으므로 `None`입니다.
     pub fn proc_info(pid: i32) -> Option<ProcInfo> {
         if pid <= 0 {
             return None;
@@ -312,15 +335,7 @@ mod platform {
         if filled != size {
             return None;
         }
-        let name = c_string(&info.pbi_name).or_else(|| c_string(&info.pbi_comm))?;
-        Some(ProcInfo {
-            ppid: i32::try_from(info.pbi_ppid).ok()?,
-            start_unix_secs: info.pbi_start_tvsec,
-            name: name.to_owned(),
-            path: executable_path(pid),
-            // `pbi_uid`는 실제 uid입니다. 다른 사용자의 프로세스도 이 값은 읽힙니다.
-            uid: info.pbi_uid,
-        })
+        from_bsdinfo(&info, || executable_path(pid))
     }
 
     /// 버퍼가 가득 찼다고 보는 횟수의 상한입니다. 그 전에 성공하지 못하면 오류입니다.
@@ -400,6 +415,8 @@ mod platform {
     }
 
     /// `/proc/<pid>/stat`·`/proc/<pid>/exe`·`/proc/<pid>/status`로 프로세스를 읽습니다.
+    ///
+    /// 프로세스가 없거나 상태가 `Z`(좀비)·`X`·`x`(사망)이면 `None`입니다.
     pub fn proc_info(pid: i32) -> Option<ProcInfo> {
         if pid <= 0 {
             return None;
@@ -489,7 +506,8 @@ pub fn own_uid() -> u32 {
 /// `/proc/<pid>/stat` 한 줄에서 (ppid, comm, starttime ticks)를 읽습니다.
 ///
 /// `comm`은 공백과 괄호를 가질 수 있으므로 **마지막** `)` 뒤부터 셉니다.
-/// `)` 뒤의 토큰은 `) state ppid pgrp … starttime …` 순서입니다.
+/// `)` 뒤의 토큰은 `state ppid pgrp … starttime …` 순서입니다.
+/// 상태가 `Z`(좀비) 또는 `X`·`x`(사망)이면 이미 끝난 프로세스이므로 `None`입니다.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_proc_stat(line: &str) -> Option<(i32, String, u64)> {
     let open = line.find('(')?;
@@ -498,10 +516,14 @@ fn parse_proc_stat(line: &str) -> Option<(i32, String, u64)> {
         return None;
     }
     let name = line.get(open + 1..close)?.to_owned();
-    let after: Vec<&str> = line[close..].split_whitespace().collect();
-    // after[0]은 ")"라서 after[n]은 `(n + 2)`번째 필드입니다. ppid는 4번, starttime은 22번입니다.
-    let ppid = after.get(2)?.parse().ok()?;
-    let starttime = after.get(20)?.parse().ok()?;
+    let after: Vec<&str> = line.get(close + 1..)?.split_whitespace().collect();
+    // `)` 바로 뒤가 3번째 필드(`state`)입니다. 4번은 `ppid`(after[1]), 22번은 `starttime`(after[19])입니다.
+    let state = *after.first()?;
+    if matches!(state, "Z" | "X" | "x") {
+        return None;
+    }
+    let ppid = after.get(1)?.parse().ok()?;
+    let starttime = after.get(19)?.parse().ok()?;
     Some((ppid, name, starttime))
 }
 
@@ -1219,6 +1241,165 @@ mod tests {
         assert_eq!(parse_proc_stat("garbage"), None);
         assert_eq!(parse_proc_stat("1 () S 1"), None);
         assert_eq!(parse_proc_stat(""), None);
+    }
+
+    #[test]
+    fn parse_proc_stat_rejects_zombie_and_dead_states() {
+        for dead in ["Z", "X", "x"] {
+            let line = format!(
+                "4242 (claude) {dead} 4100 4100 4100 0 -1 4194304 100 0 0 0 12 5 0 0 20 0 3 0 123456789 987654 100 11 0 0 0 0 0 0 0\n"
+            );
+            assert_eq!(
+                parse_proc_stat(&line),
+                None,
+                "state {dead} must count as not running"
+            );
+            let nested = format!(
+                "7 (Claude (Helper)) {dead} 1 7 7 0 -1 4194304 0 0 0 0 1 2 0 0 20 0 1 0 42 0 0 0 0 0 0 0"
+            );
+            assert_eq!(
+                parse_proc_stat(&nested),
+                None,
+                "nested comm with state {dead} must count as not running"
+            );
+        }
+        for alive in ["R", "S", "D", "T", "t", "I"] {
+            let line = format!(
+                "4242 (claude) {alive} 4100 4100 4100 0 -1 4194304 100 0 0 0 12 5 0 0 20 0 3 0 123456789 987654 100 11 0 0 0 0 0 0 0\n"
+            );
+            assert_eq!(
+                parse_proc_stat(&line),
+                Some((4100, "claude".to_owned(), 123_456_789)),
+                "state {alive} must still be readable"
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct ReapGuard(Option<std::process::Child>);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl ReapGuard {
+        fn spawn_exiting_child() -> Self {
+            use std::process::Command;
+            use std::process::Stdio;
+            let child = Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn exiting child");
+            Self(Some(child))
+        }
+
+        fn pid(&self) -> u32 {
+            self.0.as_ref().expect("child").id()
+        }
+
+        /// 자식이 종료해 좀비 상태가 될 때까지 기다리되 거두지 않습니다(`WNOWAIT`).
+        fn wait_until_zombie(&self) {
+            let id = libc::id_t::from(self.pid());
+            loop {
+                // SAFETY: `siginfo_t`는 C 구조체라 0으로 초기화한 버퍼를 `waitid`에 넘길 수 있습니다.
+                let mut siginfo: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                // SAFETY: `P_PID`와 유효한 `siginfo` 포인터를 넘깁니다. `WNOWAIT`로
+                // 자식을 거두지 않고 종료 완료(좀비 진입)만 기다립니다.
+                let rc = unsafe {
+                    libc::waitid(libc::P_PID, id, &mut siginfo, libc::WEXITED | libc::WNOWAIT)
+                };
+                if rc == 0 {
+                    return;
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                panic!(
+                    "waitid(WEXITED | WNOWAIT) failed for pid {}: {err}",
+                    self.pid()
+                );
+            }
+        }
+
+        fn reap(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl Drop for ReapGuard {
+        fn drop(&mut self) {
+            self.reap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_zombie_process_is_not_running() {
+        let mut child = ReapGuard::spawn_exiting_child();
+        let pid = i32::try_from(child.pid()).expect("pid fits");
+        child.wait_until_zombie();
+
+        // 거두지 않은 좀비이므로 `/proc/<pid>/stat` 자체는 여전히 상태 `Z`로 남아 있습니다.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .expect("unreaped zombie still has /proc/<pid>/stat");
+        assert!(stat.contains(") Z "), "expected zombie state in {stat:?}");
+        assert_eq!(
+            proc_info(pid),
+            None,
+            "an unreaped zombie must count as not running"
+        );
+        child.reap();
+        assert_eq!(proc_info(pid), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_bsdinfo_treats_szomb_as_not_running() {
+        // SAFETY: `proc_bsdinfo`는 정수만 든 C 구조체라 0이 유효한 비트 패턴입니다.
+        let mut raw: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        raw.pbi_ppid = 1;
+        raw.pbi_start_tvsec = 1_700_000_000;
+        raw.pbi_uid = 501;
+        for (slot, byte) in raw.pbi_name.iter_mut().zip(b"claude".iter()) {
+            *slot = libc::c_char::try_from(*byte).expect("ascii fits in c_char");
+        }
+
+        raw.pbi_status = libc::SZOMB;
+        assert_eq!(
+            platform::from_bsdinfo(&raw, || Some("/usr/local/bin/claude".to_owned())),
+            None,
+            "SZOMB must count as not running"
+        );
+
+        for status in [libc::SIDL, libc::SRUN, libc::SSLEEP, libc::SSTOP] {
+            raw.pbi_status = status;
+            let parsed = platform::from_bsdinfo(&raw, || Some("/usr/local/bin/claude".to_owned()))
+                .unwrap_or_else(|| panic!("status {status} should be readable"));
+            assert_eq!(parsed.name, "claude");
+            assert_eq!(parsed.ppid, 1);
+            assert_eq!(parsed.start_unix_secs, 1_700_000_000);
+            assert_eq!(parsed.uid, 501);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_zombie_process_is_not_running() {
+        let mut child = ReapGuard::spawn_exiting_child();
+        let pid = i32::try_from(child.pid()).expect("pid fits");
+        child.wait_until_zombie();
+
+        assert_eq!(
+            proc_info(pid),
+            None,
+            "an unreaped zombie must count as not running"
+        );
+        child.reap();
+        assert_eq!(proc_info(pid), None);
     }
 
     #[test]
