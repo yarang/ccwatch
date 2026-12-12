@@ -1,0 +1,19 @@
+flowchart LR
+  subgraph hub[ccwatch hub]
+    I[ingest<br/>봉투 저장] --> E[(events 표<br/>30일)]
+    I --> X[activity_item<br/>순수 함수]
+    X --> B[SSE broadcast<br/>event: activity]
+    E --> Q[GET /api/v1/activity<br/>from·to·필터]
+    X -.같은 함수.-> Q
+    T[제목 결정<br/>name → 프롬프트 첫 줄 → project·id8] --> X
+    T --> Q
+  end
+  subgraph ui[웹 UI]
+    M[FlowModel<br/>순수 JS: 항목 적용·배치]
+    B --> M
+    Q -- 처음 채우기·재동기화·다시보기 --> M
+    M --> F["#/flow 라이브 흐름<br/>세션 = 가로 줄"]
+    M --> R["#/flow?from&to 다시보기<br/>가상 시계·배속"]
+    M --> S["#/s/&lt;id&gt; 대화 흐름<br/>시퀀스 다이어그램"]
+    S --> D[.mmd 내려받기<br/>mermaid sequenceDiagram]
+  end

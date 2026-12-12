@@ -1,0 +1,21 @@
+flowchart LR
+  subgraph A[보내는 세션]
+    S1["PreToolUse<br/>tool_name = SendMessage"]
+  end
+  subgraph B[받는 세션]
+    R1["UserPromptSubmit<br/>prompt_excerpt = &lt;cross-session-message from=… from-name=…&gt;"]
+  end
+  S1 -. 같은 이름 · 60초 안 .-> M
+  R1 --> M[hub 짝짓기<br/>links::match]
+  M --> L[(session_links<br/>migration 8)]
+  L --> API["GET /api/v1/links"]
+  L --> ACT["activity: session_message<br/>SSE · /api/v1/activity"]
+  ACT --> F["#/flow 레인 사이 화살표"]
+  API --> MAP["#/map 카드 사이 선"]
+  ACT --> SEQ["#/s/&lt;id&gt; 대화 흐름<br/>'다른 세션' 레인 · .mmd"]
+  subgraph C[하위 실행 접기]
+    P["hook: 자기 claude 위로 ppid 계보<br/>다음 claude = 부모 프로세스"] --> H["봉투 parent_claude_pid · parent_proc_start"]
+    H --> R["hub: 같은 기기 pid+proc_start 세션"]
+    R --> HS[(sessions.parent_session_id<br/>lineage_kind = spawned)]
+    HS --> LIST["목록·맵·흐름: 부모 밑으로 접기 · +N"]
+  end

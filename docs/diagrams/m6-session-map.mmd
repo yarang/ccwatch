@@ -1,0 +1,10 @@
+flowchart LR
+  ING[ingest·heartbeat·mark_dead·offline] --> T[(transitions 표<br/>migration 6, 30일)]
+  T --> M[map 모델<br/>snapshot·timeline]
+  S[(sessions·hosts·actions)] --> M
+  M --> J["/api/v1/map · /api/v1/timeline (JSON)"]
+  M --> V[svg 렌더러<br/>순수 함수]
+  V --> SV["/api/v1/map.svg · /api/v1/timeline.svg"]
+  SV --> W[웹 UI #/map]
+  SSE["/api/v1/stream"] -- 1초 묶어 다시 요청 --> W
+  SV --> MM["/ccw map (선택, 4단계)"]

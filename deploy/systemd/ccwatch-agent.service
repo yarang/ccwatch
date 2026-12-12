@@ -1,0 +1,43 @@
+# ccwatch agent — hook spool을 허브로 옮기는 기기 쪽 상주 프로세스 (Linux·WSL2)
+#
+# systemd --user 서비스로 띄웁니다. macOS에서는 deploy/launchd/의 LaunchAgent를
+# 씁니다. 보통은 설치 스크립트(deploy/install.sh)가 이 파일을 그대로
+# ~/.config/systemd/user/에 넣어 주므로 손으로 설치할 일은 거의 없습니다. 손으로
+# 하는 예비 절차는 docs/deploy.md §9에 있습니다.
+#
+#   mkdir -p ~/.config/systemd/user
+#   install -m 0644 deploy/systemd/ccwatch-agent.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now ccwatch-agent
+#   journalctl --user -u ccwatch-agent -f
+#
+# 설정과 토큰은 사용자 홈에 둡니다(~/.config/ccwatch/config.toml, 토큰 파일 0600).
+#
+# WSL2에는 두 가지가 필요합니다.
+#   - systemd: /etc/wsl.conf 에 `[boot]` `systemd=true` 을 넣고 Windows에서
+#     `wsl --shutdown` 을 실행합니다. systemd 없이는 이 서비스를 띄울 수 없습니다.
+#   - linger: 기본값에서는 마지막 셸이 닫히면 user 서비스가 멈춥니다. 오래 돌리려면
+#     `sudo loginctl enable-linger $USER` 를 실행합니다.
+
+[Unit]
+Description=ccwatch agent (ships the hook spool to the hub)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+# %h 는 사용자 홈 디렉터리입니다.
+ExecStart=%h/.local/bin/ccwatch agent --config %h/.config/ccwatch/config.toml
+
+# user 서비스는 셸의 PATH를 물려받지 않습니다. 에이전트가 `claude`(원격 resume)와
+# `tmux`를 이 경로에서 찾습니다. `claude`는 없으면 %h/.local/bin/claude 도 봅니다.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGTERM
+# 에이전트의 종료 상한보다 깁니다. 진행 중인 요청(최대 30초)을 마무리고, 받아 둔
+# 원격 조작(최대 30초)을 끝낸 뒤 커서를 저장하고 exit 0으로 끝납니다.
+TimeoutStopSec=75
+
+[Install]
+WantedBy=default.target

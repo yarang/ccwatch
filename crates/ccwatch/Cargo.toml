@@ -1,0 +1,30 @@
+[package]
+name = "ccwatch"
+description = "Claude Code 세션 관제 도구 — hook, spool, 로컬 ls, agent, hub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ccwatch"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ccwatch-agent.workspace = true
+ccwatch-core.workspace = true
+ccwatch-hub.workspace = true
+ccwatch-proc.workspace = true
+clap.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

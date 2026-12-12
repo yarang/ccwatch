@@ -1,0 +1,17 @@
+[package]
+name = "ccwatch-core"
+description = "ccwatch의 순수 로직: 이벤트 봉투, 가림 처리, 설정, 상태 감소기"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+glob.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+toml.workspace = true

@@ -1,0 +1,18 @@
+flowchart LR
+  subgraph dev[기기]
+    H[ccwatch hook<br/>transcript_path를<br/>기기 안에만 기록] --> P[(state/usage/<br/>세션 → 기록 파일 경로)]
+    T[(~/.claude/projects/…/&lt;세션&gt;.jsonl<br/>subagents/*.jsonl)] --> R
+    P --> R[에이전트 usage 수집기<br/>새로 붙은 줄만 읽기<br/>message.id로 한 번만 셈]
+    R --> C[(state/usage/cursor<br/>파일별 오프셋)]
+    R --> B[세션·모델·시간 묶음<br/>누계 숫자만]
+    BF[ccwatch usage backfill] --> R
+  end
+  B -- POST /api/v1/usage<br/>기기 토큰, 같은 묶음은 덮어씀 --> U[(hub usage 표)]
+  subgraph hub[ccwatch hub]
+    U --> A["GET /api/v1/usage<br/>기간·묶는 기준"]
+    U --> S[세션 목록·상세의 토큰 수]
+    A --> W["웹 UI #/usage<br/>기기·모델·일별"]
+    A --> M["Mattermost /ccw usage"]
+    PR[hub.toml usage.prices<br/>선택] --> W
+    PR --> M
+  end

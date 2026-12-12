@@ -1,0 +1,18 @@
+flowchart TB
+  subgraph GH[GitHub 공개 저장소]
+    INST["INSTALL.md<br/>AI 에이전트용 설치 절차"]
+    AG["AGENTS.md · CLAUDE.md<br/>(INSTALL.md를 가리킴)"]
+    REL["Releases<br/>4개 대상 실행 파일 + SHA256SUMS"]
+    CI["GitHub Actions<br/>태그 → 빌드·시험·릴리스"]
+  end
+  CI --> REL
+  U[사용자] -- "이 저장소의 INSTALL.md대로 설치해 줘" --> A[Claude Code 등 AI 에이전트]
+  A -- 읽기 --> INST
+  A -- 결정 질문 --> U
+  A -- "1. hub 설치" --> HUB["hub 서버<br/>ccwatch hub init → hub.toml"]
+  REL -- 내려받기·검증 --> HUB
+  A -- "2. 기기 연결" --> DEV["각 기기<br/>install.sh · token init"]
+  DEV -- "토큰 해시" --> REG["ccwatch hub add-host<br/>설정 다시 읽기"]
+  REG --> HUB
+  A -- "3. 확인" --> CHK["ccwatch doctor --json<br/>agent --check --json"]
+  HUB --> PROXY["외부 노출 시<br/>HTTPS + 웹 로그인"]

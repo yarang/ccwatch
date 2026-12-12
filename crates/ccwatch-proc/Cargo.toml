@@ -1,0 +1,11 @@
+[package]
+name = "ccwatch-proc"
+description = "ccwatch의 프로세스 조회: proc_info와 claude 프로세스 판정 (hook·ls·agent 공용)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true

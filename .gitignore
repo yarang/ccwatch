@@ -1,0 +1,7 @@
+target/
+*.db
+*.db-*
+.env
+token
+# scripts/build-dist.sh 의 산출물입니다. 올리지 않고 허브에 복사만 합니다.
+dist/

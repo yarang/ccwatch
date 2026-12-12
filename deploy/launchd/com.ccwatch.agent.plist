@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    ccwatch 에이전트 (macOS 사용자 LaunchAgent).
+    설치 방법과 자리표시자 치환은 docs/deploy.md의 "Mac 에이전트 설치"를 보십시오.
+
+    자리표시자:
+      __HOME__  사용자 홈 디렉터리의 절대 경로 (예: /Users/alice)
+
+    LaunchAgent(GUI 세션)로 띄우는 이유(설계 §9): 사용자 세션 안에서 돌아야
+    원격 resume(M3)이 실행하는 `claude`가 로그인 키체인을 쓸 수 있습니다.
+    비대화형 SSH에서는 `claude` 로그인이 되지 않는 것이 확인되어 있습니다.
+    홈 볼륨 안의 경로만 씁니다. launchd 작업은 TCC 허용 없이 외장 볼륨을
+    읽지 못합니다.
+
+    원격 조작은 이 plist가 켜지 않습니다. 기기 설정(config.toml)의
+    `[agent] remote_actions`로 켭니다(docs/deploy.md §4.6).
+  -->
+
+  <key>Label</key>
+  <string>com.ccwatch.agent</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.local/bin/ccwatch</string>
+    <string>agent</string>
+    <string>--config</string>
+    <string>__HOME__/.config/ccwatch/config.toml</string>
+  </array>
+
+  <!-- launchd는 PATH를 물려주지 않습니다. tmux(원격 resume, 3.3 이상)를 찾고
+       능력(capabilities)을 알리려면 PATH가 필요합니다. `claude`는 이 PATH에 없어도
+       됩니다. 에이전트가 `~/.local/bin/claude`를 마지막으로 찾습니다. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- 로그 수준을 바꾸려면 주석을 풀고 값을 고치십시오 (예: ccwatch_agent=debug). -->
+    <!--
+    <key>RUST_LOG</key>
+    <string>info</string>
+    -->
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- 0이 아닌 종료 코드로 끝날 때만 다시 띄웁니다. SIGTERM(exit 0)로 멈춘 것은
+       사용자의 뜻이므로 되살리지 않습니다. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <!-- 설정이 잘못되어 거듭 실패하더라도 10초에 한 번만 다시 시도합니다. -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <!-- 종료: `launchctl bootout`이 SIGTERM을 보냅니다. 에이전트는 진행 중인
+       요청을 마무리하고 커서를 저장한 뒤 exit 0으로 끝납니다. -->
+  <key>ExitTimeOut</key>
+  <integer>60</integer>
+
+  <!-- 에이전트 로그는 stderr(tracing)로 나갑니다. 부모 디렉터리가 미리 있어야 합니다:
+       mkdir -p ~/.local/state/ccwatch -->
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.local/state/ccwatch/agent.log</string>
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+</dict>
+</plist>

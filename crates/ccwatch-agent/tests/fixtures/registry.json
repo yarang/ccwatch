@@ -1,0 +1,15 @@
+{
+  "pid": 22380,
+  "sessionId": "caafa479-2eb5-46ea-a355-7cb7625fe2e2",
+  "cwd": "/Users/alice/working/apps/project-a",
+  "procStart": "2026-12-04T04:02:22.000Z",
+  "version": "2.1.335",
+  "kind": "regular",
+  "entrypoint": "claude-desktop",
+  "name": "project-a 기능 정리",
+  "status": "idle",
+  "updatedAt": 1733084753120,
+  "workspaceRoot": "/Users/alice/working/apps/project-a",
+  "transcriptPath": "/Users/alice/.claude/projects/-Users-alice-working-apps-project-a/caafa479-2eb5-46ea-a355-7cb7625fe2e2.jsonl",
+  "unknownFutureField": {"nested": [1, 2, 3]}
+}
