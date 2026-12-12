@@ -1094,6 +1094,10 @@ curl -s 'http://127.0.0.1:7878/' | grep -c 'id="seq-title"'      # → 1 (부분
 "사용량")은 2단계에 있습니다(§3.14). Mattermost `/ccw usage`는 3단계라 아직 없습니다.
 구조도는 [`docs/diagrams/m8-usage.mmd`](diagrams/m8-usage.mmd)에 있습니다.
 
+![m8-usage 구조도](diagrams/m8-usage.svg)
+
+<sub>원본: [`m8-usage.mmd`](diagrams/m8-usage.mmd) · 다시 그리기: `bash scripts/render-diagrams.sh`</sub>
+
 **올리기 전에 허브 DB를 백업하십시오.** 이 단계에는 스키마 마이그레이션(7번)이
 있습니다. 허브가 처음 시작할 때 빈 `usage` 표를 하나 만들 뿐입니다.
 

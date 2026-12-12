@@ -1,0 +1,18 @@
+flowchart LR
+  subgraph Device[기기 에이전트]
+    HB["하트비트<br/>+ arch (새 필드)"]
+  end
+  subgraph Hub[hub]
+    CFG["hub.toml [[hosts]]<br/>name · token_sha256<br/>+ group · display_name · note"]
+    API["GET /api/v1/hosts<br/>+ arch · group · hub_version<br/>· outdated · sessions_24h"]
+    HB --> API
+    CFG --> API
+  end
+  subgraph UI[웹 UI]
+    BAR["기기 막대 (압축)<br/>그룹별 요약 + 세션 있는 기기만"]
+    TAB["기기 탭 #/hosts<br/>표 · 정렬 · 필터 · 검색"]
+    DET["기기 상세 #/h/이름<br/>세션 · 버전 · 업데이트 명령 복사"]
+    VIEWS["맵·타임라인·흐름<br/>빈 기기 접기 · 그룹 묶기"]
+  end
+  API --> BAR & TAB & DET & VIEWS
+  TAB --> DET
