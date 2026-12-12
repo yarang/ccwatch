@@ -1,0 +1,155 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify tag and public checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches workspace version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          WS_VER=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          EXPECTED="v${WS_VER}"
+          if [ "$TAG" != "$EXPECTED" ]; then
+            echo "error: tag '$TAG' does not match Cargo.toml workspace version '$WS_VER' (expected '$EXPECTED')" >&2
+            exit 1
+          fi
+          echo "Verified tag $TAG matches workspace version $WS_VER"
+
+      - name: Run public leak check
+        run: bash scripts/check-public.sh .
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+            use_zigbuild: false
+            native_smoke: true
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            use_zigbuild: true
+            native_smoke: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            use_zigbuild: true
+            native_smoke: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain and target
+        run: |
+          rustup show active-toolchain
+          rustup target add "${{ matrix.target }}"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install Zig and cargo-zigbuild
+        if: matrix.use_zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig-venv"
+          "$RUNNER_TEMP/zig-venv/bin/pip" install --quiet ziglang
+          echo "CARGO_ZIGBUILD_PYTHON_PATH=$RUNNER_TEMP/zig-venv/bin/python" >> "$GITHUB_ENV"
+          cargo install --locked cargo-zigbuild
+
+      - name: Build release binary (native)
+        if: "!matrix.use_zigbuild"
+        env:
+          CCWATCH_BUILD_COMMIT: ${{ github.sha }}
+        run: cargo build --release --locked --target "${{ matrix.target }}"
+
+      - name: Build release binary (zigbuild)
+        if: matrix.use_zigbuild
+        env:
+          CCWATCH_BUILD_COMMIT: ${{ github.sha }}
+        run: cargo zigbuild --release --locked --target "${{ matrix.target }}"
+
+      - name: Stage asset
+        run: |
+          mkdir -p dist
+          ASSET="ccwatch-${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/ccwatch" "dist/${ASSET}"
+          chmod 0755 "dist/${ASSET}"
+          if [ "${{ matrix.native_smoke }}" = "true" ]; then
+            "./dist/${ASSET}" --version
+          fi
+
+      - name: Upload asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: ccwatch-${{ matrix.target }}
+          path: dist/ccwatch-${{ matrix.target }}
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release
+    needs:
+      - verify
+      - build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download built assets
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          for f in \
+            ccwatch-aarch64-apple-darwin \
+            ccwatch-x86_64-unknown-linux-musl \
+            ccwatch-aarch64-unknown-linux-musl
+          do
+            if [ ! -f "$f" ]; then
+              echo "error: missing release asset: $f" >&2
+              exit 1
+            fi
+          done
+          sha256sum \
+            ccwatch-aarch64-apple-darwin \
+            ccwatch-x86_64-unknown-linux-musl \
+            ccwatch-aarch64-unknown-linux-musl > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            dist/ccwatch-aarch64-apple-darwin \
+            dist/ccwatch-x86_64-unknown-linux-musl \
+            dist/ccwatch-aarch64-unknown-linux-musl \
+            dist/SHA256SUMS

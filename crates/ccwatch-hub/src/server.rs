@@ -41,7 +41,7 @@ use crate::store::Store;
 use crate::store::alerts::AlertOptions;
 
 /// 허브 실행 파일의 버전입니다.
-pub const HUB_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const HUB_VERSION: &str = ccwatch_core::version::FULL_VERSION;
 
 /// 운영에서 쓰는 시간 간격들입니다. 테스트는 짧게 줄여 씁니다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

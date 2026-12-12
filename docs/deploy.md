@@ -67,8 +67,16 @@
 
 ### 사용자: 한 줄 (기기의 셸에 붙여 넣기)
 
+**방법 1 — 허브에서 받기** (허브에 `[dist]`가 켜져 있을 때, 실행 파일 출처 기본값은 허브 `/dist/`):
+
 ```sh
 curl -fsSL http://100.64.0.10:7878/install.sh | sh -s -- --host linux-a
+```
+
+**방법 2 — GitHub에서 직접 받기** (허브 `[dist]` 없이 GitHub Releases에서 실행 파일을 받을 때, `--hub` 필수·출처 기본값 `latest`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yarang/ccwatch/main/deploy/install.sh | sh -s -- --hub http://100.64.0.10:7878 --host linux-a
 ```
 
 `--host`는 허브 `hub.toml`의 `[[hosts]] name`과 같은 기기 이름입니다(영문 소문자·
@@ -77,9 +85,9 @@ curl -fsSL http://100.64.0.10:7878/install.sh | sh -s -- --host linux-a
 
 | 단계 | 하는 일 |
 |---|---|
-| 1 | 허브에 닿는지(`/healthz`) 봅니다. WSL2는 Windows에서 Tailscale이 켜져 있어야 합니다 |
+| 1 | 허브에 닿는지(`/healthz`) 봅니다(`--dry-run`에서는 네트워크 요청 생략). WSL2는 Windows에서 Tailscale이 켜져 있어야 합니다 |
 | 2 | 플랫폼을 정합니다(macOS arm64, Linux x86_64, Linux aarch64). 그 밖은 멈춥니다 |
-| 3 | 실행 파일과 `SHA256SUMS`를 내려받아 검사하고 `~/.local/bin/ccwatch`에 둡니다(`0755`). 이전 것은 `ccwatch.prev`로 남깁니다 |
+| 3 | 실행 파일과 `SHA256SUMS`를 내려받아(허브 `/dist/` 또는 GitHub Releases) 검사하고 `~/.local/bin/ccwatch`에 둡니다(`0755`). 이전 것은 `ccwatch.prev`로 남깁니다 |
 | 4 | `~/.config/ccwatch/config.toml`이 없으면 만듭니다(`host`, `[agent] hub_url`). 있으면 건드리지 않고 `host`만 `--host`와 맞는지 봅니다 |
 | 5 | `ccwatch token init`: 토큰 파일이 없으면 만듭니다(`0600`). **해시 블록**을 표시가 붙은 상자 안에 보여 줍니다 |
 | 6 | `ccwatch install-hooks`: `~/.claude/settings.json`의 16 이벤트에 hook을 덧붙입니다. 기존 hook(cc-status 따위)은 그대로 둡니다 |
@@ -88,11 +96,16 @@ curl -fsSL http://100.64.0.10:7878/install.sh | sh -s -- --host linux-a
 
 선택지는 `--help`에 다 있습니다.
 
+- `--hub URL`: 스크립트에 적힌 허브 주소 대신 다른 주소를 씁니다. GitHub에서 스크립트를
+  직접 실행할 때는 필수입니다.
+- `--release TAG`: GitHub Releases에서 실행 파일과 `SHA256SUMS`를 내려받습니다(`latest`
+  또는 `vX.Y.Z`). 허브에서 내려받은 스크립트의 기본값은 허브 `/dist/`, GitHub에서 직접
+  받은 스크립트의 기본값은 `latest`입니다.
+- `--repo OWNER/NAME`: GitHub Releases 저장소를 지정합니다(기본값: `yarang/ccwatch`).
 - `--allow-remote kill,resume`: 첫 설치 때 `remote_actions`를 적습니다. 기본값은
   끄기입니다(§4.6).
 - `--no-hooks`, `--no-service`: 6·7단계를 건너뜁니다.
-- `--dry-run`: 할 일만 출력하고 아무것도 바꾸지 않습니다.
-- `--hub URL`: 스크립트에 적힌 허브 주소 대신 다른 주소를 씁니다.
+- `--dry-run`: 할 일만 출력하고 아무것도 바꾸지 않습니다(네트워크 요청도 하지 않음).
 
 스크립트가 지키는 것:
 
@@ -102,9 +115,9 @@ curl -fsSL http://100.64.0.10:7878/install.sh | sh -s -- --host linux-a
 - 건드리는 곳은 `~/.local/bin`, `~/.config/ccwatch`, `~/.config/systemd/user`,
   `~/Library/LaunchAgents`, `/Users/Shared/ccwatch`(홈이 외장 볼륨인 Mac), 그리고
   `install-hooks`가 이미 고치는 `~/.claude/settings.json`뿐입니다.
-- 실행 파일은 `SHA256SUMS`로 검사합니다. 체크섬 파일도 같은 허브에서 받으므로 이것은
-  깨진 다운로드를 막는 것이지 악의적인 허브를 막는 것은 아닙니다. 허브는 tailnet 안의
-  신뢰하는 기기입니다(§6).
+- 실행 파일은 허브 `/dist/`와 GitHub Releases 어느 쪽이든 `SHA256SUMS`로 검사합니다.
+  허브에서 받을 때는 체크섬 파일도 같은 허브에서 받으므로 깨진 다운로드를 막는 용도이며
+  허브는 tailnet 안의 신뢰하는 기기여야 합니다(§6).
 
 ### 운영자: 해시 블록 받기
 
@@ -2041,6 +2054,54 @@ journalctl --user -u ccwatch-agent -f
   원격 조작(최대 30초)을 끝낼 시간입니다.
 - `WantedBy=default.target`: 사용자 세션이 시작될 때 띄웁니다. linger를 켜면 세션이
   없어도 계속 돕니다.
+
+## 10. 릴리스와 공개 저장소 동기화 (관리자)
+
+### 10.1 공개 저장소 동기화 (`scripts/sync-public.sh`)
+
+비공개 작업 저장소의 변경 사항을 기존 공개 저장소 클론(`main` 브랜치, 깨끗한 작업 트리)에
+반영할 때 사용합니다. 임시 디렉터리에 `scripts/export-public.sh --no-git`으로 내보내고
+`scripts/check-public.sh` 검사를 통과한 뒤에만 클론에 미러링(`.git` 유지, 제외·삭제된
+파일 정리)하고 로컬 커밋을 만듭니다. 변경이 없으면 커밋하지 않고 종료하며, `push`는
+자동으로 실행하지 않습니다.
+
+```sh
+bash scripts/sync-public.sh ../ccwatch-public
+# 필요하면 커밋 메시지·작성자 지정:
+CCWATCH_PUBLIC_AUTHOR="ccwatch maintainers <noreply@example.com>" \
+  bash scripts/sync-public.sh -m "Sync release v0.1.0" ../ccwatch-public
+
+# 변경 내용을 검토한 뒤 직접 push:
+git -C ../ccwatch-public log -1 --stat
+git -C ../ccwatch-public push origin main
+```
+
+### 10.2 릴리스 절차 (GitHub Actions)
+
+태그 `v*`를 공개 저장소에 올리면 `.github/workflows/release.yml`이 자동으로 세 대상
+(`aarch64-apple-darwin`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`)을
+빌드해 `SHA256SUMS`와 함께 GitHub Release에 게시합니다.
+
+1. `Cargo.toml`의 `[workspace.package] version`을 올리고 `cargo check`로 `Cargo.lock`을
+   갱신한 뒤 `CHANGELOG.md`를 정리합니다.
+2. 전체 관문을 확인합니다:
+   ```sh
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   node crates/ccwatch-hub/tests/ui/harness.js crates/ccwatch-hub/src/ui/index.html
+   bash scripts/tests/check-public.sh
+   ```
+3. 비공개 저장소에 커밋하고 `scripts/sync-public.sh`로 공개 클론에 동기화한 뒤
+   `main`을 push하여 CI(`.github/workflows/ci.yml`) 통과를 확인합니다.
+4. 공개 저장소 클론에서 `Cargo.toml` 버전과 정확히 일치하는 태그를 만들고 push합니다:
+   ```sh
+   git -C ../ccwatch-public tag v0.1.0
+   git -C ../ccwatch-public push origin v0.1.0
+   ```
+5. `release.yml`이 태그와 워크스페이스 버전 일치 여부(`v0.1.0` ↔ `0.1.0`)와 유출 검사를
+   확인하고, `CCWATCH_BUILD_COMMIT`을 주입해 실행 파일과 `SHA256SUMS`를 GitHub Release에
+   올립니다. (선택: 향후 `cosign`·`minisign`으로 `SHA256SUMS` 서명을 추가할 수 있습니다.)
 
 ## 부록: 홈이 외장 볼륨인 Mac
 

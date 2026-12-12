@@ -139,7 +139,10 @@ impl HubClient {
         let actions_url = base.join("api/v1/actions/").map_err(|_| invalid())?;
         let usage_url = base.join("api/v1/usage").map_err(|_| invalid())?;
         let http = reqwest::Client::builder()
-            .user_agent(concat!("ccwatch-agent/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!(
+                "ccwatch-agent/{}",
+                ccwatch_core::version::FULL_VERSION
+            ))
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()

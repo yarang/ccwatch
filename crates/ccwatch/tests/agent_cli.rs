@@ -372,12 +372,17 @@ async fn agent_heartbeats_to_a_real_hub_and_exits_cleanly_on_sigterm() {
         ) == 1
     })
     .await;
-    // 기기 이름·운영 체제·에이전트 버전이 적혀 있습니다.
+    // 기기 이름·운영 체제·에이전트 버전(빌드 메타데이터 포함)이 적혀 있습니다.
+    let expected_version = ccwatch_agent::AGENT_VERSION;
+    assert!(
+        expected_version.starts_with(concat!(env!("CARGO_PKG_VERSION"), "+")),
+        "{expected_version}"
+    );
     assert_eq!(
         scalar(
             &db,
             &format!(
-                "SELECT COUNT(*) FROM hosts WHERE name = '{HOST}' AND os IS NOT NULL AND agent_version = '0.1.0'"
+                "SELECT COUNT(*) FROM hosts WHERE name = '{HOST}' AND os IS NOT NULL AND agent_version = '{expected_version}'"
             )
         ),
         1
@@ -453,4 +458,25 @@ async fn a_wrong_token_is_reported_and_events_are_kept() {
     );
     assert!(stored_seqs(&db).is_empty(), "the hub stored nothing");
     hub.stop().await.expect("a graceful stop");
+}
+
+#[test]
+fn version_flag_prints_semver_commit_and_date() {
+    let sandbox = Sandbox::new();
+    let out = sandbox
+        .command()
+        .arg("--version")
+        .output()
+        .expect("run ccwatch --version");
+    assert!(out.status.success(), "{}", common::text(&out.stderr));
+    let stdout = common::text(&out.stdout);
+    assert_eq!(
+        stdout,
+        format!("ccwatch {}\n", ccwatch_core::version::CLI_VERSION)
+    );
+    assert!(
+        stdout.starts_with(concat!("ccwatch ", env!("CARGO_PKG_VERSION"), " (")),
+        "{stdout}"
+    );
+    assert!(stdout.ends_with(")\n"), "{stdout}");
 }

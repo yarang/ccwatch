@@ -3,12 +3,19 @@
 #
 # 사용자가 기기(WSL2·Mac)의 셸에 붙여 넣는 한 줄입니다.
 #
+#   # 방법 1: 허브에서 받기 (허브에 [dist]가 켜져 있을 때)
 #   curl -fsSL http://100.64.0.10:7878/install.sh | sh -s -- --host linux-a
 #
-# 허브가 이 파일을 그대로 내보냅니다. 그때 자리표시자 하나(아래 CCW_HUB 의 기본값)만
+#   # 방법 2: GitHub에서 직접 받기 (GitHub Releases 에서 실행 파일 내려받기)
+#   curl -fsSL https://raw.githubusercontent.com/yarang/ccwatch/main/deploy/install.sh \
+#     | sh -s -- --hub http://100.64.0.10:7878 --host linux-a
+#
+# 허브가 이 파일을 내보낼 때는 자리표시자 하나(아래 CCW_HUB 의 기본값)만
 # hub.toml 의 `[dist] public_url` 으로 바꿉니다. 그 밖의 글자는 허브가 건드리지
-# 않습니다. 아래에 든 LaunchAgent plist 와 systemd 유닛의 `__HOME__`·`%h` 는 설치
-# 때 이 스크립트가 바꾸거나 systemd 가 바꾸는 것입니다.
+# 않습니다. GitHub raw 에서 직접 받아 자리표시자가 바뀌지 않은 상태이면 --hub URL
+# 이 필수이며, 실행 파일 출처의 기본값이 GitHub Releases latest 로 바뀝니다.
+# 아래에 든 LaunchAgent plist 와 systemd 유닛의 `__HOME__`·`%h` 는 설치 때 이
+# 스크립트가 바꾸거나 systemd 가 바꾸는 것입니다.
 #
 # 지키는 것
 #
@@ -35,8 +42,18 @@ export LC_ALL
 # ---- 선택지 ----
 
 CCW_HUB='__CCWATCH_HUB_URL__'
+case "$CCW_HUB" in
+    http://*|https://*) CCW_SERVED_BY_HUB=1 ;;
+    *) CCW_SERVED_BY_HUB=0 ;;
+esac
+CCW_HUB_GIVEN=0
 CCW_HOST=''
 CCW_ALLOW_REMOTE=''
+CCW_RELEASE=''
+CCW_REPO='yarang/ccwatch'
+CCW_REPO_GIVEN=0
+CCW_GITHUB_URL="${CCWATCH_GITHUB_URL:-https://github.com}"
+CCW_DOWNLOAD_BASE=''
 CCW_NO_HOOKS=0
 CCW_NO_SERVICE=0
 CCW_DRY_RUN=0
@@ -68,22 +85,33 @@ usage() {
     cat <<'USAGE'
 ccwatch 기기 설치 스크립트
 
-쓰는 법(허브가 내보내는 스크립트를 한 줄로):
+쓰는 법:
 
+  # 1) 허브에서 받기 (허브 [dist]에서 실행 파일 내려받기)
   curl -fsSL <허브 주소>/install.sh | sh -s -- --host <기기 이름>
+
+  # 2) GitHub에서 직접 받기 (GitHub Releases에서 실행 파일 내려받기)
+  curl -fsSL https://raw.githubusercontent.com/yarang/ccwatch/main/deploy/install.sh \
+    | sh -s -- --hub <허브 주소> --host <기기 이름>
 
 선택지:
 
   --host NAME          허브 hub.toml의 [[hosts]] name과 같은 기기 이름입니다.
                        첫 설치에는 꼭 있어야 합니다. 영문 소문자·숫자·하이픈만
                        쓰고 32자 이내입니다(예: linux-a, mac-a, mac-b).
+  --hub URL            허브 주소를 직접 정합니다(기본값: 허브가 채워 넣은 주소).
+                       GitHub에서 스크립트를 직접 실행할 때는 필수입니다.
+  --release TAG        GitHub Releases에서 실행 파일과 SHA256SUMS를 내려받습니다.
+                       값은 latest 또는 vX.Y.Z 입니다. 허브에서 받은 스크립트의
+                       기본값은 허브 /dist/ 이고, GitHub에서 직접 받은 스크립트의
+                       기본값은 latest 입니다.
+  --repo OWNER/NAME    GitHub Releases 저장소입니다(기본값: yarang/ccwatch).
   --allow-remote LIST  원격 조작을 켭니다. kill, resume 또는 kill,resume 입니다.
                        첫 설치 때 config.toml에 적습니다. 기본값은 끄기입니다.
                        원격 조작은 기본값으로 꺼져 있습니다. 켤 때만 쓰십시오.
   --no-hooks           ccwatch install-hooks(settings.json에 hook 등록)를 건너뜁니다.
   --no-service         launchd·systemd 서비스 등록을 건너뜁니다.
   --dry-run            할 일을 출력만 합니다. 아무것도 바꾸지 않습니다.
-  --hub URL            허브 주소를 직접 정합니다(기본값: 스크립트에 적힌 주소).
   --help               이 글을 보여 줍니다.
 
 다시 실행하면 실행 파일을 올리고 서비스를 다시 띄웁니다. 토큰과 설정은 그대로
@@ -115,8 +143,25 @@ parse_options() {
         case "$1" in
             --host) need_value "$@"; CCW_HOST=$2; shift 2 ;;
             --host=*) CCW_HOST=${1#--host=}; shift ;;
-            --hub) need_value "$@"; CCW_HUB=$2; shift 2 ;;
-            --hub=*) CCW_HUB=${1#--hub=}; shift ;;
+            --hub) need_value "$@"; CCW_HUB=$2; CCW_HUB_GIVEN=1; shift 2 ;;
+            --hub=*) CCW_HUB=${1#--hub=}; CCW_HUB_GIVEN=1; shift ;;
+            --release) need_value "$@"; CCW_RELEASE=$2; shift 2 ;;
+            --release=*)
+                CCW_RELEASE=${1#--release=}
+                if [ -z "$CCW_RELEASE" ]; then
+                    die "--release 에 값이 필요합니다(--help 참고)."
+                fi
+                shift
+                ;;
+            --repo) need_value "$@"; CCW_REPO=$2; CCW_REPO_GIVEN=1; shift 2 ;;
+            --repo=*)
+                CCW_REPO=${1#--repo=}
+                if [ -z "$CCW_REPO" ]; then
+                    die "--repo 에 값이 필요합니다(--help 참고)."
+                fi
+                CCW_REPO_GIVEN=1
+                shift
+                ;;
             --allow-remote) need_value "$@"; CCW_ALLOW_REMOTE=$2; shift 2 ;;
             --allow-remote=*) CCW_ALLOW_REMOTE=${1#--allow-remote=}; shift ;;
             --no-hooks) CCW_NO_HOOKS=1; shift ;;
@@ -143,16 +188,72 @@ validate() {
         fi
     done
 
+    if [ "$CCW_SERVED_BY_HUB" = 0 ] && [ "$CCW_HUB_GIVEN" = 0 ]; then
+        die "허브 주소가 지정되지 않았습니다. GitHub에서 스크립트를 직접 실행할 때는 --hub URL (http:// 또는 https://)이 필요합니다(예: --hub http://100.64.0.10:7878)."
+    fi
+
     CCW_HUB=${CCW_HUB%/}
     case "$CCW_HUB" in
         http://*|https://*) ;;
-        *) die "허브 주소는 http:// 또는 https://로 시작해야 합니다: $CCW_HUB (저장소의 스크립트를 직접 실행할 때는 --hub URL 이 필요합니다)" ;;
+        *) die "허브 주소는 http:// 또는 https://로 시작해야 합니다: $CCW_HUB" ;;
     esac
     # 이 주소는 config.toml의 문자열에 그대로 들어갑니다. 따옴표·역빗금·공백이
     # 있으면 설정 파일이 깨지므로 URL에 쓰는 글자만 받습니다.
     case "$CCW_HUB" in
         *[!A-Za-z0-9./:_@%+~#-]*) die "허브 주소에 쓸 수 없는 글자가 있습니다: $CCW_HUB" ;;
     esac
+
+    # GitHub에서 직접 내려받은 스크립트(허브 자리표시자가 바뀌지 않음)나
+    # --repo 를 명시한 경우 실행 파일 출처의 기본값은 GitHub Releases latest 입니다.
+    if [ -z "$CCW_RELEASE" ]; then
+        if [ "$CCW_SERVED_BY_HUB" = 0 ] || [ "$CCW_REPO_GIVEN" = 1 ]; then
+            CCW_RELEASE=latest
+        fi
+    fi
+
+    if [ -n "$CCW_RELEASE" ] && [ "$CCW_RELEASE" != latest ]; then
+        case "$CCW_RELEASE" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) die "--release 는 latest 또는 vX.Y.Z 형식이어야 합니다: $CCW_RELEASE" ;;
+        esac
+        case "$CCW_RELEASE" in
+            *[!A-Za-z0-9._-]*|*..*) die "--release 에 쓸 수 없는 글자가 있습니다: $CCW_RELEASE" ;;
+        esac
+    fi
+
+    case "$CCW_REPO" in
+        */*/*|/*|*/|'') die "--repo 는 OWNER/NAME 형식이어야 합니다: $CCW_REPO" ;;
+        */*) ;;
+        *) die "--repo 는 OWNER/NAME 형식이어야 합니다: $CCW_REPO" ;;
+    esac
+    case "$CCW_REPO" in
+        *[!A-Za-z0-9._/-]*) die "--repo 에 쓸 수 없는 글자가 있습니다: $CCW_REPO" ;;
+    esac
+    CCW_REPO_OWNER=${CCW_REPO%%/*}
+    CCW_REPO_NAME=${CCW_REPO#*/}
+    if [ "$CCW_REPO_OWNER" = . ] || [ "$CCW_REPO_OWNER" = .. ] \
+        || [ "$CCW_REPO_NAME" = . ] || [ "$CCW_REPO_NAME" = .. ]; then
+        die "--repo 는 OWNER/NAME 형식이어야 합니다: $CCW_REPO"
+    fi
+
+    CCW_GITHUB_URL=${CCW_GITHUB_URL%/}
+    case "$CCW_GITHUB_URL" in
+        http://*|https://*|file://*) ;;
+        *) die "GitHub 기준 주소는 http://, https:// 또는 file://로 시작해야 합니다: $CCW_GITHUB_URL" ;;
+    esac
+    case "$CCW_GITHUB_URL" in
+        *[!A-Za-z0-9./:_@%+~#-]*) die "GitHub 기준 주소에 쓸 수 없는 글자가 있습니다: $CCW_GITHUB_URL" ;;
+    esac
+
+    if [ -n "$CCW_RELEASE" ]; then
+        if [ "$CCW_RELEASE" = latest ]; then
+            CCW_DOWNLOAD_BASE="$CCW_GITHUB_URL/$CCW_REPO/releases/latest/download"
+        else
+            CCW_DOWNLOAD_BASE="$CCW_GITHUB_URL/$CCW_REPO/releases/download/$CCW_RELEASE"
+        fi
+    else
+        CCW_DOWNLOAD_BASE="$CCW_HUB/dist"
+    fi
 
     if [ -n "$CCW_HOST" ]; then
         case "$CCW_HOST" in
@@ -228,6 +329,10 @@ detect_platform() {
 check_hub() {
     step 1 "허브 연결 확인"
     note "허브: $CCW_HUB"
+    if [ "$CCW_DRY_RUN" = 1 ]; then
+        note "[dry-run] $CCW_HUB/healthz 로 허브 연결을 확인합니다."
+        return 0
+    fi
     if ! curl -fsS --max-time 15 "$CCW_HUB/healthz" >/dev/null 2>&1; then
         say "오류: 허브에 닿지 않습니다: $CCW_HUB/healthz" >&2
         say "  이 기기가 허브와 같은 tailnet(Tailscale)에 있는지, 허브가 도는지 확인하십시오." >&2
@@ -278,17 +383,21 @@ install_binary() {
     step 3 "실행 파일 설치"
     CCW_NAME="ccwatch-$CCW_TARGET"
     if [ "$CCW_DRY_RUN" = 1 ]; then
-        note "[dry-run] $CCW_HUB/dist/$CCW_NAME 와 $CCW_HUB/dist/SHA256SUMS 를 내려받아"
+        note "[dry-run] $CCW_DOWNLOAD_BASE/$CCW_NAME 와 $CCW_DOWNLOAD_BASE/SHA256SUMS 를 내려받아"
         note "          검사한 뒤 $CCW_BIN 에 설치합니다(0755). 기존 파일은 ccwatch.prev 로 남깁니다."
         return 0
     fi
-    note "내려받는 중: $CCW_HUB/dist/$CCW_NAME"
+    note "내려받는 중: $CCW_DOWNLOAD_BASE/$CCW_NAME"
     CCW_TMP=$(mktemp -d "${TMPDIR:-/tmp}/ccwatch-install.XXXXXX")
-    if ! curl -fsSL "$CCW_HUB/dist/$CCW_NAME" -o "$CCW_TMP/download"; then
-        die "실행 파일을 내려받지 못했습니다($CCW_HUB/dist/$CCW_NAME). 운영자에게 허브의 [dist] 설정과 파일을 확인해 달라고 하십시오."
+    if ! curl -fsSL "$CCW_DOWNLOAD_BASE/$CCW_NAME" -o "$CCW_TMP/download"; then
+        if [ -n "$CCW_RELEASE" ]; then
+            die "실행 파일을 내려받지 못했습니다($CCW_DOWNLOAD_BASE/$CCW_NAME). 릴리스 태그(--release $CCW_RELEASE)와 저장소(--repo $CCW_REPO)를 확인하십시오."
+        else
+            die "실행 파일을 내려받지 못했습니다($CCW_DOWNLOAD_BASE/$CCW_NAME). 운영자에게 허브의 [dist] 설정과 파일을 확인해 달라고 하십시오."
+        fi
     fi
-    if ! curl -fsSL "$CCW_HUB/dist/SHA256SUMS" -o "$CCW_TMP/SHA256SUMS.all"; then
-        die "SHA256SUMS 를 내려받지 못했습니다($CCW_HUB/dist/SHA256SUMS)."
+    if ! curl -fsSL "$CCW_DOWNLOAD_BASE/SHA256SUMS" -o "$CCW_TMP/SHA256SUMS.all"; then
+        die "SHA256SUMS 를 내려받지 못했습니다($CCW_DOWNLOAD_BASE/SHA256SUMS)."
     fi
     pick_sum_line "$CCW_TMP/SHA256SUMS.all" "$CCW_NAME" "$CCW_TMP/SHA256SUMS"
     mv "$CCW_TMP/download" "$CCW_TMP/$CCW_NAME"

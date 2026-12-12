@@ -3209,6 +3209,31 @@ mod tests {
     }
 
     #[test]
+    fn hosts_json_preserves_full_agent_version_build_metadata() {
+        let hub = hub(1_800);
+        let mac_b = host(MAC_B);
+        for version in ["0.1.0+abc1234", "0.1.0+abc1234-dirty", "0.1.0+unknown"] {
+            hub.store
+                .heartbeat(
+                    &mac_b,
+                    &Heartbeat {
+                        v: ccwatch_core::wire::HEARTBEAT_VERSION,
+                        host: mac_b.name.clone(),
+                        ts: at(T0),
+                        agent_version: version.to_owned(),
+                        os: Some("macos".to_owned()),
+                        capabilities: ccwatch_core::wire::Capabilities::default(),
+                        processes: Vec::new(),
+                    },
+                    at(T0),
+                )
+                .expect("heartbeat");
+            let hosts = hub.store.hosts_json().expect("hosts");
+            assert_eq!(hosts[0]["agent_version"], version);
+        }
+    }
+
+    #[test]
     fn hosts_are_independent() {
         let hub = hub(1_800);
         let mac_b = host(MAC_B);

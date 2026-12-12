@@ -53,7 +53,7 @@ use crate::token;
 use crate::usage;
 
 /// 에이전트 실행 파일의 버전입니다. 하트비트의 `agent_version`으로 나갑니다.
-pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const AGENT_VERSION: &str = ccwatch_core::version::FULL_VERSION;
 
 /// spool을 살피는 기본 주기입니다(명세: 1초).
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -777,7 +777,11 @@ mod tests {
         assert_eq!(DEFAULT_USAGE_INTERVAL, Duration::from_secs(60));
         assert_eq!(crate::backoff::DEFAULT_BASE, Duration::from_secs(1));
         assert_eq!(crate::backoff::DEFAULT_MAX, Duration::from_secs(60));
-        assert_eq!(AGENT_VERSION, "0.1.0");
+        assert_eq!(AGENT_VERSION, ccwatch_core::version::FULL_VERSION);
+        assert!(
+            AGENT_VERSION.starts_with(concat!(env!("CARGO_PKG_VERSION"), "+")),
+            "{AGENT_VERSION}"
+        );
         // 원격 조작 작업이 끝나기를 기다리는 상한은 launchd의 `ExitTimeOut`(60초) 안에
         // 들어야 합니다.
         assert!(ACTION_STOP_GRACE < Duration::from_secs(60));

@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### M10 (진행 중) — 릴리스 배포 (2단계)
+- 빌드 메타데이터 버전 문자열 추가: `ccwatch --version`에 커밋·날짜 표시(`0.1.0 (abc1234 2026-12-12)`), 에이전트 하트비트 `agent_version`에 SemVer 빌드 메타데이터(`0.1.0+abc1234`, dirty 트리면 `-dirty`, git 정보 없으면 `0.1.0+unknown`) 적용(`crates/ccwatch-core/build.rs`, `CCWATCH_BUILD_COMMIT` 환경 변수 지원)
+- GitHub Actions 워크플로 추가: PR·`main` 검증용 `.github/workflows/ci.yml`(Linux `fmt`·`clippy`·`test`·UI 하네스·`check-public.sh` 및 macOS `cargo test`) 및 태그 `v*` 크로스 빌드·`SHA256SUMS`·GitHub Release 게시용 `.github/workflows/release.yml`
+- `deploy/install.sh`에 GitHub Releases 내려받기 옵션(`--release latest|vX.Y.Z`, `--repo OWNER/NAME`, 기본 `yarang/ccwatch`) 추가; `raw.githubusercontent.com`에서 직접 실행(자리표시자 미치환) 시 `--hub URL`을 필수로 요구하고 기본 실행 파일 출처를 GitHub Releases `latest`로 전환, 두 경로 모두 `SHA256SUMS` 검증 수행, `--dry-run`에서 네트워크 요청 생략
+- 공개 저장소 지속 동기화 스크립트(`scripts/sync-public.sh`), `scripts/export-public.sh --no-git` 모드, `scripts/check-public.sh` 스모크 테스트(`scripts/tests/check-public.sh`) 추가 및 문서(`README.md`, `docs/deploy.md`) 갱신
+
 ### M10 (진행 중) — 공개 저장소 준비 (1단계)
 - 공개 내보내기 스크립트(`scripts/export-public.sh`)와 자동 유출 검사 스크립트(`scripts/check-public.sh`) 추가
 - 비공개 운영 기록(`ops/`)과 공개 문서·코드·시험 예시 데이터 분리

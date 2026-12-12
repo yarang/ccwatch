@@ -46,7 +46,7 @@ use time::Duration;
 #[derive(Parser)]
 #[command(
     name = "ccwatch",
-    version,
+    version = ccwatch_core::version::CLI_VERSION,
     about = "Claude Code 세션 관제 도구",
     long_about = "Claude Code 세션 상태를 hook으로 수집해 한 화면에서 봅니다."
 )]

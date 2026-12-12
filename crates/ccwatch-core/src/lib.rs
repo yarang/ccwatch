@@ -8,6 +8,7 @@
 //! - [`duration`]: `30m` 같은 시간 길이 표기
 //! - [`hooks`]: `install-hooks`·`uninstall-hooks`의 settings.json 병합 계획(§4)
 //! - [`diff`]: `--dry-run`이 보여 주는 줄 단위 차이
+//! - [`version`]: 빌드 메타데이터(커밋·날짜)가 포함된 버전 문자열
 //! - [`wire`]: 허브 ↔ 에이전트 요청·응답의 모양(§5.2, §8, M1·M3)
 
 #![forbid(unsafe_code)]
@@ -20,4 +21,5 @@ pub mod filter;
 pub mod hooks;
 pub mod redact;
 pub mod state;
+pub mod version;
 pub mod wire;

@@ -137,17 +137,23 @@ secret_file = "/etc/ccwatch/mattermost-action-secret"           # 버튼 서명 
 
 ## 설치
 
-허브를 한 번 준비해 두면 새 기기는 한 줄입니다(운영자가 할 준비는
-[docs/deploy.md](docs/deploy.md)의 "새 기기 추가 (설치 스크립트)").
+기기 설치는 두 가지 길 가운데 하나를 씁니다(허브 준비는 [docs/deploy.md](docs/deploy.md)의 "새 기기 추가 (설치 스크립트)").
+
+1. **허브에서 받기** (허브에 `[dist]`가 켜져 있을 때):
 
 ```sh
 curl -fsSL http://100.64.0.10:7878/install.sh | sh -s -- --host linux-a
 ```
 
-실행 파일을 내려받아 검사하고, 토큰을 **기기 안에서** 만들고, hook과 서비스를 등록합니다.
-화면에 나오는 것은 허브에 보낼 해시 블록뿐이고 토큰 자체는 기기를 떠나지 않습니다.
-`sudo`는 쓰지 않습니다. 설치 뒤와 무엇이 잘못됐을 때는 `ccwatch agent --check`로
-확인합니다. 자세한 것은 [docs/deploy.md](docs/deploy.md)를 보십시오.
+2. **GitHub에서 바로 받기** (허브 `[dist]` 없이 GitHub Releases에서 실행 파일을 받을 때):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yarang/ccwatch/main/deploy/install.sh | sh -s -- --hub http://HUB:7878 --host NAME
+```
+
+특정 릴리스 태그나 포크 저장소를 지정하려면 `--release vX.Y.Z`(기본값 `latest`)와 `--repo OWNER/NAME`(기본값 `yarang/ccwatch`)을 덧붙입니다. 허브에서 내려받은 스크립트에서도 `--release`를 주면 GitHub Releases에서 실행 파일을 받습니다.
+
+두 경로 모두 실행 파일과 `SHA256SUMS`를 내려받아 검사하고, 토큰을 **기기 안에서** 만들고, hook과 서비스를 등록합니다. 화면에 나오는 것은 허브에 보낼 해시 블록뿐이고 토큰 자체는 기기를 떠나지 않습니다. `sudo`는 쓰지 않습니다. 설치 뒤와 무엇이 잘못됐을 때는 `ccwatch agent --check`로 확인합니다. 자세한 것은 [docs/deploy.md](docs/deploy.md)를 보십시오.
 
 ## 하위 명령
 
@@ -195,6 +201,7 @@ node crates/ccwatch-hub/tests/ui/harness.js crates/ccwatch-hub/src/ui/index.html
   - `ccwatch hook` — appends filtered, secret-redacted hook events to a local JSONL spool (no network calls, always exits 0).
   - `ccwatch agent` — tails the local spool, sends heartbeats and token usage counters to the hub, and optionally polls for verified remote actions (`kill` / `resume`). All connections are outbound (device → hub).
   - `ccwatch hub` — aggregates sessions in SQLite (WAL) and serves an embedded single-page web UI (live session list, structure map, timeline, live flow & replay, sequence diagram, token usage, cross-session message links), Server-Sent Events, notifications (ntfy / webhooks), and optional Mattermost integration.
+- **Install (device):** Either serve from your hub (`curl -fsSL http://HUB:7878/install.sh | sh -s -- --host NAME`) or fetch directly from GitHub Releases (`curl -fsSL https://raw.githubusercontent.com/yarang/ccwatch/main/deploy/install.sh | sh -s -- --hub http://HUB:7878 --host NAME`). Both verify `SHA256SUMS`.
 - **Security note:** The web UI and read APIs currently do **not** have user login or built-in TLS. Run `ccwatch hub` only on `127.0.0.1` or inside a trusted private network (e.g., Tailscale/Headscale tailnet). See [SECURITY.md](SECURITY.md) for details.
 - **Docs:** [Design](docs/design.md) · [Deployment Guide](docs/deploy.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
 

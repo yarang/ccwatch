@@ -156,6 +156,16 @@ fn fresh_device(command: &mut Command, home: &Path, empty_path: &Path) {
 /// 설치 스크립트를 `sh -s` 의 표준입력으로 넘겨 돌립니다. 사용자의
 /// `curl … | sh -s -- …` 과 같은 길입니다.
 fn pipe_into_sh(script: &str, fresh: &Fresh, args: &[&str]) -> Output {
+    pipe_into_sh_with_env(script, fresh, args, &[])
+}
+
+/// 추가 환경 변수(`CCWATCH_GITHUB_URL` 등)와 함께 설치 스크립트를 `sh -s` 로 돌립니다.
+fn pipe_into_sh_with_env(
+    script: &str,
+    fresh: &Fresh,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Output {
     let mut command = Command::new("sh");
     command
         .arg("-s")
@@ -169,9 +179,13 @@ fn pipe_into_sh(script: &str, fresh: &Fresh, args: &[&str]) -> Output {
         .env_remove("CCWATCH_CONFIG")
         .env_remove("CCWATCH_STATE_DIR")
         .env_remove("CCWATCH_SESSIONS_DIR")
+        .env_remove("CCWATCH_GITHUB_URL")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
     let mut child = command.spawn().expect("spawn sh");
     // 스크립트가 표준입력을 다 읽기 전에 끝나면(오류 선택지) 깨진 파이프는 무시합니다.
     let _ = child
@@ -414,6 +428,43 @@ async fn bad_options_stop_before_the_first_step_and_write_nothing() {
             vec!["--hub", "http://x/?a=1", "--host", DEVICE, "--dry-run"],
             "쓸 수 없는 글자",
         ),
+        (
+            vec!["--host", DEVICE, "--release", "0.1.0", "--dry-run"],
+            "latest 또는 vX.Y.Z",
+        ),
+        (
+            vec!["--host", DEVICE, "--release", "v1.0", "--dry-run"],
+            "latest 또는 vX.Y.Z",
+        ),
+        (
+            vec!["--host", DEVICE, "--release", "v0.1.0/../x", "--dry-run"],
+            "쓸 수 없는 글자",
+        ),
+        (
+            vec!["--host", DEVICE, "--release=", "--dry-run"],
+            "--release",
+        ),
+        (
+            vec!["--host", DEVICE, "--repo", "noslash", "--dry-run"],
+            "OWNER/NAME",
+        ),
+        (
+            vec!["--host", DEVICE, "--repo", "a/b/c", "--dry-run"],
+            "OWNER/NAME",
+        ),
+        (
+            vec!["--host", DEVICE, "--repo", "../ccwatch", "--dry-run"],
+            "OWNER/NAME",
+        ),
+        (
+            vec!["--host", DEVICE, "--repo", "alice/..", "--dry-run"],
+            "OWNER/NAME",
+        ),
+        (
+            vec!["--host", DEVICE, "--repo", "a/b?q=1", "--dry-run"],
+            "쓸 수 없는 글자",
+        ),
+        (vec!["--host", DEVICE, "--repo=", "--dry-run"], "--repo"),
         (vec!["--host"], "--host"),
         (vec!["--nope"], "모르는 선택지"),
     ] {
@@ -428,11 +479,11 @@ async fn bad_options_stop_before_the_first_step_and_write_nothing() {
         );
     }
 
-    // 허브 주소가 틀리면 1단계에서 tailnet 안내와 함께 멈춥니다.
+    // 허브 주소가 틀리면 1단계에서 tailnet 안내와 함께 멈춥니다(실제 실행 시).
     let out = pipe_into_sh(
         &script,
         &fresh,
-        &["--hub", "http://127.0.0.1:9", "--host", DEVICE, "--dry-run"],
+        &["--hub", "http://127.0.0.1:9", "--host", DEVICE],
     );
     assert!(!out.status.success());
     let stderr = text(&out.stderr);
@@ -756,5 +807,336 @@ async fn one_command_sets_up_a_fresh_device_and_only_the_hash_leaves_it() {
     expected_tree.sort();
     assert_eq!(tree(&fresh.home), expected_tree);
     assert!(tree(&fresh.tmp).is_empty(), "the temp dir is cleaned up");
+    hub.handle.stop().await.expect("a graceful stop");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn raw_script_requires_hub_and_defaults_to_github_releases() {
+    let fresh = Fresh::new();
+    let raw_script = std::fs::read_to_string(INSTALL_SH).expect("read deploy/install.sh");
+    assert!(raw_script.contains("__CCWATCH_HUB_URL__"));
+
+    // --help 는 새 옵션과 GitHub 직접 실행 경로를 안내합니다.
+    let help = pipe_into_sh(&raw_script, &fresh, &["--help"]);
+    assert!(help.status.success(), "{}", text(&help.stderr));
+    let help_out = text(&help.stdout);
+    for needle in [
+        "--release TAG",
+        "--repo OWNER/NAME",
+        "yarang/ccwatch",
+        "https://raw.githubusercontent.com/yarang/ccwatch/main/deploy/install.sh",
+    ] {
+        assert!(help_out.contains(needle), "{needle} in --help:\n{help_out}");
+    }
+
+    // raw 스크립트에서 --hub 를 빼면 1단계 전에 분명한 오류로 멈춥니다.
+    let missing_hub = pipe_into_sh(&raw_script, &fresh, &["--host", DEVICE, "--dry-run"]);
+    assert!(!missing_hub.status.success());
+    let stderr = text(&missing_hub.stderr);
+    assert!(stderr.contains("--hub URL"), "{stderr}");
+    assert!(text(&missing_hub.stdout).is_empty());
+
+    // raw 스크립트 + --hub + --dry-run (네트워크 없음): 기본 출처가 GitHub Releases latest 입니다.
+    let latest_dry = pipe_into_sh(
+        &raw_script,
+        &fresh,
+        &["--hub", "http://127.0.0.1:1", "--host", DEVICE, "--dry-run"],
+    );
+    let stdout = text(&latest_dry.stdout);
+    assert!(
+        latest_dry.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{}",
+        text(&latest_dry.stderr)
+    );
+    assert_seven_steps(&stdout);
+    assert!(
+        stdout.contains("https://github.com/yarang/ccwatch/releases/latest/download/ccwatch-"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("https://github.com/yarang/ccwatch/releases/latest/download/SHA256SUMS"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("/dist/"), "{stdout}");
+
+    // --release v0.1.0 --repo alice/ccwatch 지정 시 해당 태그·저장소 URL을 씁니다.
+    let tagged_dry = pipe_into_sh(
+        &raw_script,
+        &fresh,
+        &[
+            "--hub",
+            "http://127.0.0.1:1",
+            "--host",
+            DEVICE,
+            "--release",
+            "v0.1.0",
+            "--repo",
+            "alice/ccwatch",
+            "--dry-run",
+        ],
+    );
+    let tagged_out = text(&tagged_dry.stdout);
+    assert!(
+        tagged_dry.status.success(),
+        "stdout:\n{tagged_out}\nstderr:\n{}",
+        text(&tagged_dry.stderr)
+    );
+    assert!(
+        tagged_out.contains("https://github.com/alice/ccwatch/releases/download/v0.1.0/ccwatch-"),
+        "{tagged_out}"
+    );
+    assert!(
+        tagged_out.contains("https://github.com/alice/ccwatch/releases/download/v0.1.0/SHA256SUMS"),
+        "{tagged_out}"
+    );
+
+    // 허브가 내보낸 스크립트에서도 --release 를 주면 GitHub Releases 로 전환됩니다.
+    let hub = Hub::start(
+        "127.0.0.1:0".parse().expect("addr"),
+        &fresh.dist,
+        vec![mac_b()],
+    )
+    .await;
+    let served = hub.served_script();
+    let override_dry = pipe_into_sh(
+        &served,
+        &fresh,
+        &["--host", DEVICE, "--release", "v0.1.0", "--dry-run"],
+    );
+    let override_out = text(&override_dry.stdout);
+    assert!(override_dry.status.success(), "{override_out}");
+    assert!(
+        override_out
+            .contains("https://github.com/yarang/ccwatch/releases/download/v0.1.0/ccwatch-"),
+        "{override_out}"
+    );
+    assert!(!override_out.contains("/dist/"), "{override_out}");
+
+    // 허브가 내보낸 스크립트에서 --repo 만 명시해도 GitHub Releases latest 를 씁니다.
+    let repo_only_dry = pipe_into_sh(
+        &served,
+        &fresh,
+        &["--host", DEVICE, "--repo", "alice/ccwatch", "--dry-run"],
+    );
+    let repo_only_out = text(&repo_only_dry.stdout);
+    assert!(repo_only_dry.status.success(), "{repo_only_out}");
+    assert!(
+        repo_only_out
+            .contains("https://github.com/alice/ccwatch/releases/latest/download/ccwatch-"),
+        "{repo_only_out}"
+    );
+    hub.handle.stop().await.expect("a graceful stop");
+}
+
+/// GitHub Releases HTTP 응답을 흉내 내는 로컬 루프백 서버입니다(외부 네트워크 없음).
+struct MockGitHub {
+    base_url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MockGitHub {
+    async fn start(asset_name: String, binary: Vec<u8>, sums: Vec<u8>) -> Self {
+        use tokio::io::AsyncReadExt;
+        use tokio::io::AsyncWriteExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock github");
+        let addr = listener.local_addr().expect("mock addr");
+        let base_url = format!("http://{addr}");
+
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let asset_name = asset_name.clone();
+                let binary = binary.clone();
+                let sums = sums.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+
+                    // latest 경로는 실제 GitHub Releases 처럼 태그 경로로 302 리다이렉트합니다.
+                    if let Some(file) =
+                        path.strip_prefix("/yarang/ccwatch/releases/latest/download/")
+                    {
+                        let location = format!("/yarang/ccwatch/releases/download/v0.1.0/{file}");
+                        let resp = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+
+                    let good_bin = format!("/yarang/ccwatch/releases/download/v0.1.0/{asset_name}");
+                    let good_sums = "/yarang/ccwatch/releases/download/v0.1.0/SHA256SUMS";
+                    let fork_bin = format!("/alice/ccwatch/releases/download/v0.1.0/{asset_name}");
+                    let fork_sums = "/alice/ccwatch/releases/download/v0.1.0/SHA256SUMS";
+                    let bad_bin = format!("/alice/badsum/releases/download/v0.1.0/{asset_name}");
+                    let bad_sums = "/alice/badsum/releases/download/v0.1.0/SHA256SUMS";
+
+                    let body_opt: Option<Vec<u8>> =
+                        if path == good_bin || path == fork_bin || path == bad_bin {
+                            Some(binary)
+                        } else if path == good_sums || path == fork_sums {
+                            Some(sums)
+                        } else if path == bad_sums {
+                            Some(format!("{}  {asset_name}\n", "0".repeat(64)).into_bytes())
+                        } else {
+                            None
+                        };
+
+                    if let Some(body) = body_opt {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(&body).await;
+                    } else {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        Self { base_url, task }
+    }
+
+    fn stop(self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn github_release_download_and_sha256_verification_work_against_local_fixture() {
+    let fresh = Fresh::new();
+    // 허브의 dist 디렉터리는 비워 둡니다(허브 /dist/ 가 아니라 mock GitHub 에서 받음을 증명).
+    let hub = Hub::start(
+        "127.0.0.1:0".parse().expect("addr"),
+        &fresh.dist,
+        vec![mac_b()],
+    )
+    .await;
+    let raw_script = std::fs::read_to_string(INSTALL_SH).expect("read deploy/install.sh");
+
+    // 현재 플랫폼 대상 이름을 알아봅니다.
+    let dry = pipe_into_sh(
+        &raw_script,
+        &fresh,
+        &["--hub", &hub.url, "--host", DEVICE, "--dry-run"],
+    );
+    let target = text(&dry.stdout)
+        .lines()
+        .find(|line| line.contains("→ ccwatch-"))
+        .and_then(|line| line.rsplit("ccwatch-").next())
+        .expect("platform target")
+        .to_owned();
+    let asset_name = format!("ccwatch-{target}");
+
+    // 임시 픽스처 디렉터리에서 실제 ccwatch 바이너리의 SHA256SUMS 를 계산합니다.
+    let fixture_dir = tempfile::tempdir().expect("fixture dir");
+    let bin_bytes = std::fs::read(env!("CARGO_BIN_EXE_ccwatch")).expect("read binary");
+    std::fs::write(fixture_dir.path().join(&asset_name), &bin_bytes).expect("write fixture bin");
+    let sums = checksum_line(fixture_dir.path(), &asset_name);
+
+    let mock = MockGitHub::start(asset_name.clone(), bin_bytes.clone(), sums.into_bytes()).await;
+
+    // 1) raw 스크립트 + --hub: 기본 GitHub Releases latest (302 리다이렉트) → 검증·설치 성공.
+    let out = pipe_into_sh_with_env(
+        &raw_script,
+        &fresh,
+        &["--hub", &hub.url, "--host", DEVICE, "--no-service"],
+        &[("CCWATCH_GITHUB_URL", &mock.base_url)],
+    );
+    let stdout = text(&out.stdout);
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_seven_steps(&stdout);
+    assert!(
+        stdout.contains(&format!(
+            "{}/yarang/ccwatch/releases/latest/download/{asset_name}",
+            mock.base_url
+        )),
+        "{stdout}"
+    );
+    let installed = fresh.path(".local/bin/ccwatch");
+    assert_eq!(std::fs::read(&installed).expect("installed"), bin_bytes);
+    assert_eq!(
+        std::fs::read_to_string(fresh.path(".config/ccwatch/config.toml")).expect("config"),
+        format!(
+            "host = \"{DEVICE}\"\n\n[agent]\nhub_url = \"{}\"\n",
+            hub.url
+        )
+    );
+
+    // 2) 허브가 내보낸 스크립트 + --release v0.1.0 --repo alice/ccwatch: 태그·저장소 지정 재설치.
+    let served = hub.served_script();
+    let rerun = pipe_into_sh_with_env(
+        &served,
+        &fresh,
+        &[
+            "--host",
+            DEVICE,
+            "--release",
+            "v0.1.0",
+            "--repo",
+            "alice/ccwatch",
+            "--no-service",
+        ],
+        &[("CCWATCH_GITHUB_URL", &mock.base_url)],
+    );
+    let rerun_out = text(&rerun.stdout);
+    assert!(
+        rerun.status.success(),
+        "stdout:\n{rerun_out}\nstderr:\n{}",
+        text(&rerun.stderr)
+    );
+    assert!(
+        rerun_out.contains(&format!(
+            "{}/alice/ccwatch/releases/download/v0.1.0/{asset_name}",
+            mock.base_url
+        )),
+        "{rerun_out}"
+    );
+    assert!(fresh.path(".local/bin/ccwatch.prev").exists());
+
+    // 3) 체크섬 불일치 저장소: 설치가 실패하고 기존 바이너리는 그대로 유지됩니다.
+    let bad = pipe_into_sh_with_env(
+        &served,
+        &fresh,
+        &[
+            "--host",
+            DEVICE,
+            "--release",
+            "v0.1.0",
+            "--repo",
+            "alice/badsum",
+            "--no-service",
+        ],
+        &[("CCWATCH_GITHUB_URL", &mock.base_url)],
+    );
+    assert!(!bad.status.success(), "mismatched SHA256SUMS must fail");
+    let bad_err = text(&bad.stderr);
+    assert!(bad_err.contains("SHA-256"), "{bad_err}");
+    assert_eq!(
+        std::fs::read(&installed).expect("installed unchanged"),
+        bin_bytes
+    );
+
+    mock.stop();
     hub.handle.stop().await.expect("a graceful stop");
 }

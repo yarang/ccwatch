@@ -2,7 +2,11 @@
 # 비공개 작업 저장소에서 공개 배포용 트리를 내보내는 스크립트.
 #
 # 사용법:
-#   scripts/export-public.sh <대상 폴더>
+#   scripts/export-public.sh [--no-git] <대상 폴더>
+#
+# 옵션:
+#   --no-git  파일 복사와 check-public.sh 검사까지만 수행하고 git init/commit 은 건너뜁니다.
+#             (scripts/sync-public.sh 에서 임시 내보내기용으로 사용)
 #
 # 동작:
 #   1. <대상 폴더>가 없거나 비어 있는지 확인합니다.
@@ -10,7 +14,7 @@
 #      및 .public-exclude에 적은 경로)를 뺀 파일을 파일 모드를 보존해 복사합니다.
 #   3. scripts/check-public.sh 로 대상 폴더를 검사합니다(실패하면 커밋하지 않고
 #      대상 폴더를 남겨 둔 채 exit 1).
-#   4. 검사를 통과하면 대상 폴더에 새 git 이력(단일 커밋 "Initial public release",
+#   4. --no-git 이 없으면 대상 폴더에 새 git 이력(단일 커밋 "Initial public release",
 #      원격 없음, Co-Authored-By 없음)을 만듭니다.
 #
 # 환경 변수:
@@ -22,15 +26,51 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: %s <dest-dir>\n' "$0" >&2
-    exit 2
+    printf 'Usage: %s [--no-git] <dest-dir>\n' "$0" >&2
+    exit "${1:-2}"
 }
 
-if [ "$#" -ne 1 ]; then
-    usage
+NO_GIT=0
+DEST_INPUT=""
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --no-git)
+            NO_GIT=1
+            shift
+            ;;
+        -h|--help)
+            usage 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            printf 'error: unknown option: %s\n' "$1" >&2
+            usage 2
+            ;;
+        *)
+            if [ -n "$DEST_INPUT" ]; then
+                usage 2
+            fi
+            DEST_INPUT="$1"
+            shift
+            ;;
+    esac
+done
+
+if [ "$#" -gt 0 ]; then
+    if [ -n "$DEST_INPUT" ] || [ "$#" -ne 1 ]; then
+        usage 2
+    fi
+    DEST_INPUT="$1"
 fi
 
-DEST_INPUT="$1"
+if [ -z "$DEST_INPUT" ]; then
+    usage 2
+fi
+
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 
@@ -119,6 +159,12 @@ fi
 if ! bash "$SCRIPT_DIR/check-public.sh" "$DEST_DIR"; then
     printf 'error: check-public.sh failed; leaving %s for inspection without git commit\n' "$DEST_DIR" >&2
     exit 1
+fi
+
+if [ "$NO_GIT" -eq 1 ]; then
+    printf 'export-public: exported and verified clean tree at %s (%d files, --no-git)\n' \
+        "$DEST_DIR" "$COPIED"
+    exit 0
 fi
 
 AUTHOR_NAME="${CCWATCH_EXPORT_AUTHOR_NAME:-${GIT_AUTHOR_NAME:-ccwatch maintainers}}"
