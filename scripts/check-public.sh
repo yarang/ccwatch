@@ -6,7 +6,7 @@
 #   CCWATCH_DENY_FILE=ops/public-deny.txt scripts/check-public.sh <대상 디렉터리>
 #
 # 동작:
-#   - <대상 디렉터리> 아래의 모든 일반 파일을 검사합니다(.git 디렉터리는 건너뜁니다).
+#   - <대상 디렉터리> 아래의 모든 일반 파일을 검사합니다(.git, 빌드 출력 target/, node_modules 는 건너뜁니다).
 #   - 바이너리 파일은 내용을 검사하지 않고 stderr에 목록만 남긴 뒤 건너뜁니다.
 #   - 금지 패턴에 걸린 줄마다 `상대경로:줄번호:패턴` 형식으로 stdout에 출력합니다.
 #   - 하나라도 걸리면 종료 코드 1, 깨끗하면 0을 돌려줍니다.
@@ -88,7 +88,7 @@ while IFS= read -r -d '' file; do
     else
         BINARY_FILES+=("$rel")
     fi
-done < <(find "$TARGET_DIR" -path "$TARGET_DIR/.git" -prune -o -type f -print0 | LC_ALL=C sort -z)
+done < <(find "$TARGET_DIR" \( -path "$TARGET_DIR/.git" -o -path "$TARGET_DIR/target" -o -name node_modules \) -prune -o -type f -print0 | LC_ALL=C sort -z)
 
 if [ "${#BINARY_FILES[@]}" -gt 0 ]; then
     for rel in "${BINARY_FILES[@]}"; do
