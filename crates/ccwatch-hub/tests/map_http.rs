@@ -1275,7 +1275,7 @@ async fn the_map_svg_is_an_uncached_image_of_the_structure() {
     );
     // 두 테마의 상태 색이 그림 안의 스타일에 있습니다.
     assert!(body.contains("@media (prefers-color-scheme:dark){.ccwmap{"));
-    assert!(body.contains("--m-needs_approval:#a86a12;"));
+    assert!(body.contains("--m-needs_approval:#b45309;"));
     assert!(body.contains("--m-needs_approval:#f2b544;"));
 
     // 같은 시점을 두 번 그리면 글자까지 같은 그림입니다. 지금의 그림은 요청 시각
@@ -1683,7 +1683,7 @@ async fn the_timeline_svg_is_an_uncached_image_of_the_range() {
     );
     // 두 테마의 상태 색이 그림 안의 스타일에 있습니다.
     assert!(body.contains("@media (prefers-color-scheme:dark){.ccwtl{"));
-    assert!(body.contains("--m-needs_approval:#a86a12;"));
+    assert!(body.contains("--m-needs_approval:#b45309;"));
     assert!(body.contains("--m-needs_approval:#f2b544;"));
 
     // 같은 기간을 두 번 그리면 글자까지 같은 그림입니다. 지금까지의 기간은 요청

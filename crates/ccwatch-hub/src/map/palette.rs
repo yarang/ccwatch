@@ -39,12 +39,13 @@ pub struct StateStyle {
     pub dark: &'static str,
 }
 
-/// `needs_approval`의 꾸밈입니다.
+/// `needs_approval`의 꾸밈입니다. 개입 필요 1순위라 두 테마 모두에서 가장 눈에 띄는
+/// 진한 amber입니다(2026-12-14 설계 §2. 웹 UI에는 점멸 배지가 함께 갑니다).
 const NEEDS_APPROVAL: StateStyle = StateStyle {
     key: "needs_approval",
     label: "승인 대기",
     css: "--approval",
-    light: "#a86a12",
+    light: "#b45309",
     dark: "#f2b544",
 };
 
@@ -57,13 +58,14 @@ const ERRORED: StateStyle = StateStyle {
     dark: "#f2685f",
 };
 
-/// `dead`의 꾸밈입니다.
+/// `dead`의 꾸밈입니다. 죽은 세션이 화면을 지배하지 않게 채도를 낮춘 보라입니다
+/// (2026-12-14 설계 §2: 배경으로 물러나게).
 const DEAD: StateStyle = StateStyle {
     key: "dead",
     label: "죽음",
     css: "--dead",
-    light: "#7447a3",
-    dark: "#c79fe0",
+    light: "#8a7a9e",
+    dark: "#a08fb5",
 };
 
 /// `working`의 꾸밈입니다.
@@ -93,16 +95,19 @@ const IDLE: StateStyle = StateStyle {
     dark: "#8496a2",
 };
 
-/// `starting`의 꾸밈입니다.
+/// `starting`의 꾸밈입니다. 짧게만 나타나야 정상인 상태라 회녹색입니다(2026-12-14
+/// 설계 §2).
 const STARTING: StateStyle = StateStyle {
     key: "starting",
     label: "시작",
     css: "--starting",
-    light: "#5c6f6a",
+    light: "#6b7c74",
     dark: "#8fa3a0",
 };
 
-/// `unknown`의 꾸밈입니다.
+/// `unknown`의 꾸밈입니다. 색을 빼고 투명한 바탕에 사선 무늬로 그리는 상태라
+///(2026-12-14 설계 §2) 이 색은 채우기가 아니라 **사선의 선 색**입니다. 렌더러가
+/// 무늬를 만들 때 씁니다.
 const UNKNOWN: StateStyle = StateStyle {
     key: "unknown",
     label: "모름",
@@ -406,6 +411,31 @@ mod tests {
         // 상태의 클래스 이름(`ct-s-…`)과 메시지 표시의 클래스 이름(`ct-k-…`)은
         // 접두사가 달라 섞이지 않습니다.
         assert!(STATES.iter().all(|state| !keys.contains(&state.key)),);
+    }
+
+    #[test]
+    fn colours_follow_the_2026_12_14_design_table() {
+        // docs/ghost-cleanup-state-colors-design-2026-12-14.md §2. 바뀐 세 가지:
+        // approval은 진한 amber, starting은 회녹색, dead는 채도를 낮춘 보라.
+        // `unknown`은 채우기가 아니라 사선 무늬의 선 색이므로 값은 그대로입니다.
+        let decided = [
+            ("needs_approval", "#b45309", "#f2b544"),
+            ("errored", "#c02d2d", "#f2685f"),
+            ("dead", "#8a7a9e", "#a08fb5"),
+            ("working", "#0d7a66", "#5fd0b0"),
+            ("waiting_input", "#245ca3", "#7fb3f0"),
+            ("idle", "#667884", "#8496a2"),
+            ("starting", "#6b7c74", "#8fa3a0"),
+            ("unknown", "#8a9691", "#a4b0ab"),
+            ("ended", "#a3aeaa", "#7c8a86"),
+        ];
+        for (key, light, dark) in decided {
+            let entry = STATES
+                .iter()
+                .find(|state| state.key == key)
+                .unwrap_or_else(|| panic!("no state {key}"));
+            assert_eq!((entry.light, entry.dark), (light, dark), "{key}");
+        }
     }
 
     #[test]

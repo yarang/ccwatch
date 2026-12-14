@@ -1042,6 +1042,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_page_styles_unknown_approval_and_ghost_per_the_design() {
+        // 2026-12-14 설계 §2: unknown은 사선 무늬(채우기 색 없음), approval은 점멸
+        // 배지, ghost는 점선 테두리 + 40% 투명도.
+        assert!(INDEX_HTML.contains(
+            ".cf-band.s-unknown { fill: url(#cf-hatch); }"
+        ));
+        assert!(INDEX_HTML.contains(".cf-hatch-line { stroke: var(--unknown);"));
+        assert!(INDEX_HTML.contains("repeating-linear-gradient(45deg, var(--unknown) 0 2px, transparent 2px 6px) 1;"));
+        // 흐름 그림의 `<defs>`에 무늬가 한 번 정의됩니다.
+        assert_eq!(INDEX_HTML.matches("id', 'cf-hatch'").count(), 1);
+        // 승인 배지: 진한 amber에 점멸. 움직임을 줄이는 화면에서는 깜빡이지 않습니다.
+        assert!(INDEX_HTML.contains(".badge.is-approval { color: var(--approval);"));
+        assert!(INDEX_HTML.contains("@media (prefers-reduced-motion: no-preference)"));
+        assert!(INDEX_HTML.contains(".badge.is-approval { animation: approval-blink 1.6s ease-in-out infinite; }"));
+        assert_eq!(INDEX_HTML.matches("badgeNode('개입 필요', false, 'is-approval')").count(), 2);
+        // 유령 행(표시는 2026-12-14 설계 §1 숨김과 함께 동작합니다).
+        assert!(INDEX_HTML.contains(".sessions tr.is-ghost { opacity: .4; }"));
+        assert!(INDEX_HTML.contains(".sessions tr.is-ghost td.state { border-left-style: dashed;"));
+    }
+
     // ---- M8 2단계: 토큰 사용량 (목록의 열·상세의 부분·`#/usage` 탭) ----
 
     #[test]

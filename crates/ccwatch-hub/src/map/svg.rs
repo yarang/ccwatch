@@ -61,6 +61,9 @@ pub const EMPTY_TEXT: &str = "표시할 세션이 없습니다";
 /// 뿌리 `<svg>`의 클래스입니다. 스타일 규칙은 모두 이 아래에만 적용됩니다.
 const CLASS: &str = "ccwmap";
 
+/// `unknown` 상태를 그리는 사선 무늬의 식별자입니다(2026-12-14 설계 §2).
+const HATCH_ID: &str = "ccwmap-hatch";
+
 // ---- 배치(사용자 단위, 모두 정수) ----
 
 /// 틀과 `viewBox` 가장자리 사이입니다.
@@ -173,6 +176,8 @@ pub fn render(snapshot: &Snapshot) -> String {
     if session_count(snapshot) == 0 {
         write_empty(&mut out, snapshot);
     } else {
+        // 사선 무늬는 상태가 있는 그림에서만 쓰므로 여기서 정의합니다.
+        write_hatch(&mut out);
         write_map(&mut out, snapshot, width, height);
     }
     out.push_str("</svg>");
@@ -1167,6 +1172,15 @@ fn stamp_line(snapshot: &Snapshot) -> String {
 
 /// 스타일 규칙입니다. 색은 모두 [`super::palette`]에서 옵니다.
 ///
+/// `unknown`의 사선 무늬입니다([`HATCH_ID`]). 선 색은 스타일의 `--m-unknown`에서
+/// 정합니다.
+fn write_hatch(out: &mut String) {
+    put!(
+        out,
+        "<defs><pattern id=\"{HATCH_ID}\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\">         <line class=\"cm-hatch\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke-width=\"2\"/></pattern></defs>"
+    );
+}
+
 /// 글꼴은 웹 UI와 같습니다. CSS에 `<`·`&`를 쓰지 않아 `<style>` 안을 XML 글로
 /// 그대로 둘 수 있습니다(이웃 선택자 `>`도 쓰지 않습니다). `with_edges`가 거짓이면
 /// (`links=0` 또는 경로 없음) 엣지 규칙을 넣지 않아 기존 골든 SVG와 바이트 단위까지
@@ -1191,6 +1205,12 @@ fn write_style(out: &mut String, with_edges: bool) {
     for state in STATES {
         put!(out, ".{CLASS} .cm-s-{0}{{--c:var(--m-{0});}}", state.key);
     }
+    // `unknown`은 채우기 색을 쓰지 않습니다(2026-12-14 설계 §2). 투명한 바탕의 사선
+    // 무늬에 얇은 테두리만 둡니다. 색 조각(범례)도 같은 무늬입니다.
+    put!(
+        out,
+        ".{CLASS} .cm-s-unknown .cm-stripe,         .{CLASS} rect.cm-swatch.cm-s-unknown{{fill:url(#{HATCH_ID});stroke:var(--m-unknown);stroke-width:.5;         }}.{CLASS} .cm-hatch{{stroke:var(--m-unknown);}}"
+    );
     put!(
         out,
         ".{CLASS} text{{fill:var(--m-text);\
@@ -2244,9 +2264,14 @@ mod tests {
         assert_eq!(style.matches(emphasis).count(), 1);
         assert_eq!(
             style.matches("stroke-width").count(),
-            1,
-            "only approval is bold"
+            2,
+            "approval is bold and the unknown hatch has a thin outline"
         );
+        assert!(style.contains("cm-s-unknown .cm-stripe"), "the stripe is hatched");
+        assert!(style.contains("rect.cm-swatch.cm-s-unknown"), "the swatch is hatched");
+        assert!(style
+            .contains("fill:url(#ccwmap-hatch);stroke:var(--m-unknown);stroke-width:.5;"));
+        assert!(style.contains(".cm-hatch{stroke:var(--m-unknown);}"));
         assert_eq!(
             style.matches(".cm-card{stroke:").count(),
             2,

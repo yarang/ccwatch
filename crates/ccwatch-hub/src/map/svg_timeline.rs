@@ -92,6 +92,10 @@ pub const EMPTY_TEXT: &str = "표시할 구간이 없습니다";
 /// 한 번에 그리는 줄의 수입니다. 넘는 줄은 그리지 않고 그 수만 적습니다.
 pub const MAX_ROWS: usize = 60;
 
+/// `unknown` 구간을 그리는 사선 무늬의 식별자입니다(2026-12-14 설계 §2). 배경은
+/// 투명하고 선만 그립니다.
+const HATCH_ID: &str = "ccwtl-hatch";
+
 /// 뿌리 `<svg>`의 클래스입니다. 스타일 규칙은 모두 이 아래에만 적용됩니다.
 const CLASS: &str = "ccwtl";
 /// 글꼴입니다(웹 UI와 같습니다).
@@ -285,6 +289,7 @@ pub fn render(timeline: &Timeline, now: Timestamp) -> String {
     );
     out.push_str("<title>ccwatch 타임라인</title>");
     write_style(&mut out);
+    write_hatch(&mut out);
     rect(
         &mut out,
         "ct-frame",
@@ -389,6 +394,7 @@ fn render_empty(timeline: &Timeline) -> String {
     );
     out.push_str("<title>ccwatch 타임라인</title>");
     write_style(&mut out);
+    write_hatch(&mut out);
     rect(&mut out, "ct-frame", 6, 6, EMPTY_WIDTH - 12, height - 12, 8);
     text(
         &mut out,
@@ -1072,6 +1078,12 @@ fn write_style(out: &mut String) {
     for state in states() {
         put!(out, ".{CLASS} .ct-s-{0}{{--c:var(--m-{0});}}", state.key);
     }
+    // `unknown`은 채우기 색을 쓰지 않습니다(2026-12-14 설계 §2). 투명한 바탕의 사선
+    // 무늬에 얇은 테두리만 둡니다. 색 조각(범례)도 같은 무늬입니다.
+    put!(
+        out,
+        ".{CLASS} .ct-s-unknown .ct-bar,         .{CLASS} .ct-s-unknown .ct-child-bar,         .{CLASS} rect.ct-s-unknown{{fill:url(#{HATCH_ID});stroke:var(--m-unknown);stroke-width:.5;         }}.{CLASS} .ct-hatch{{stroke:var(--m-unknown);}}"
+    );
     for mark in MARKS {
         put!(out, ".{CLASS} .ct-k-{0}{{--c:var(--m-{0});}}", mark.key);
     }
@@ -1112,6 +1124,15 @@ fn write_style(out: &mut String) {
          }}.{CLASS} .ct-empty{{font-size:{LABEL_FONT}px;fill:var(--m-dim);}}"
     );
     out.push_str("</style>");
+}
+
+/// `unknown`의 사선 무늬입니다([`HATCH_ID`]). 선 색은 스타일의 `--m-unknown`에서
+/// 정합니다.
+fn write_hatch(out: &mut String) {
+    put!(
+        out,
+        "<defs><pattern id=\"{HATCH_ID}\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\">         <line class=\"ct-hatch\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke-width=\"2\"/></pattern></defs>"
+    );
 }
 
 /// 한 테마의 변수들입니다: 바탕색 여섯, 막대 위 글자 색, 상태 색 아홉, 메시지 표시
@@ -1927,6 +1948,13 @@ mod tests {
         );
         assert_eq!(svg.matches("<rect class=\"ct-swatch ct-s-").count(), 8);
         assert!(!svg.contains("ct-s-ended"), "ended never has a segment");
+        // `unknown`은 색을 빼고 투명한 바탕의 사선 무늬로 그립니다(2026-12-14 설계 §2).
+        // 무늬는 `<defs>`에 한 번 정의되고 막대·색 조각은 채우기로 가리킵니다.
+        assert_eq!(svg.matches("<defs><pattern id=\"ccwtl-hatch\"").count(), 1);
+        assert!(svg.contains(".ccwtl .ct-s-unknown .ct-bar,"));
+        assert!(svg.contains("rect.ct-s-unknown"));
+        assert!(svg.contains("fill:url(#ccwtl-hatch);stroke:var(--m-unknown);stroke-width:.5;"));
+        assert!(svg.contains(".ccwtl .ct-hatch{stroke:var(--m-unknown);}"));
         // 두 테마의 색이 그림 안의 스타일에 있습니다. 상태 다음에 메시지 표시 셋입니다.
         assert!(svg.contains("@media (prefers-color-scheme:dark){.ccwtl{"));
         assert!(svg.contains("--m-working:#0d7a66;"));

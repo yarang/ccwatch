@@ -10,6 +10,8 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>ccwatch</title>
 <style>
+  /* 상태 색(2026-12-14 설계 §2). `--unknown`은 채우기 색이 아니라 사선 무늬의
+     선 색입니다(아래 .s-unknown 참고). */
   :root {
     color-scheme: light dark;
     --bg: #f4f7f6;
@@ -18,13 +20,13 @@
     --text: #17211f;
     --dim: #5c6f6a;
     --focus: #0f7f6b;
-    --approval: #a86a12;
+    --approval: #b45309;
     --error: #c02d2d;
-    --dead: #7447a3;
+    --dead: #8a7a9e;
     --working: #0d7a66;
     --waiting: #245ca3;
     --idle: #667884;
-    --starting: #5c6f6a;
+    --starting: #6b7c74;
     --unknown: #8a9691;
     --ended: #a3aeaa;
     --flow-user: #534AB7;
@@ -42,7 +44,7 @@
       --focus: #5fd0b0;
       --approval: #f2b544;
       --error: #f2685f;
-      --dead: #c79fe0;
+      --dead: #a08fb5;
       --working: #5fd0b0;
       --waiting: #7fb3f0;
       --idle: #8496a2;
@@ -379,6 +381,28 @@
   .s-unknown { --c: var(--unknown); }
   .s-ended { --c: var(--ended); }
 
+  /* `unknown`은 채우기 색을 쓰지 않고 투명한 바탕에 사선 무늬로 그립니다(2026-12-14
+     설계 §2). --unknown은 무늬의 선 생깔입니다. 색으로는 idle·starting과 구분되지
+     않아 무늬로 구분합니다. */
+  .sessions tr.s-unknown td.state {
+    border-left: 3px solid transparent;
+    border-image: repeating-linear-gradient(45deg, var(--unknown) 0 2px, transparent 2px 6px) 1;
+  }
+  .cf-band.s-unknown { fill: url(#cf-hatch); }
+  .cf-hatch-line { stroke: var(--unknown); stroke-width: 2; }
+
+  /* 승인 대기 배지는 진한 amber로 점멸합니다(개입 필요 1순위). 움직임을 줄이도록
+     설정한 화면에서는 깜빡이지 않고 색만 남습니다. */
+  .badge.is-approval { color: var(--approval); border-color: var(--approval); font-weight: 700; }
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes approval-blink { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+    .badge.is-approval { animation: approval-blink 1.6s ease-in-out infinite; }
+  }
+
+  /* 유령 세션 행(2026-12-14 설계 §1): 점선 테두리에 40% 투명도로 물러나게 합니다. */
+  .sessions tr.is-ghost { opacity: .4; }
+  .sessions tr.is-ghost td.state { border-left-style: dashed; border-image: none; }
+
   /* 위 상태 표시줄 */
   .top {
     display: flex;
@@ -598,6 +622,11 @@
       border-radius: 8px;
       padding: .45rem .75rem .55rem;
     }
+    .sessions tr.s-unknown {
+      border-left: 4px solid transparent;
+      border-image: repeating-linear-gradient(45deg, var(--unknown) 0 2px, transparent 2px 6px) 1;
+    }
+    .sessions tr.is-ghost { border-left-style: dashed; border-image: none; }
     .sessions td { display: block; padding: .12rem 0; border: 0; overflow: visible; white-space: normal; }
     .sessions td.state { border: 0; }
     .sessions td.host { display: inline-block; margin-left: .6rem; }
@@ -727,6 +756,8 @@
   .dhead .dparent a { color: var(--text); text-decoration: none; }
   .dhead .dparent a:hover { text-decoration: underline; }
   .dhead .dnote { flex-basis: 100%; color: var(--error); font-size: .9rem; }
+  /* 상세 머리글에서 `unknown`은 상태 색을 쓰지 않습니다(2026-12-14 설계 §2). */
+  .dhead.s-unknown .ico, .dhead.s-unknown .lbl { color: var(--dim); }
   .facts {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);
@@ -4065,8 +4096,8 @@
   }
 
   // 상태 옆의 작은 표시("발견됨", "확인함")입니다.
-  function badgeNode(text, acked) {
-    return el('span', 'badge' + (acked ? ' is-acked' : ''), text);
+  function badgeNode(text, acked, extra) {
+    return el('span', 'badge' + (acked ? ' is-acked' : '') + (extra ? ' ' + extra : ''), text);
   }
 
   function buttonNode(className, text, onClick) {
@@ -4430,6 +4461,8 @@
     stateCell.appendChild(el('span', 'lbl', entry.label));
     if (isDiscovered(row)) stateCell.appendChild(badgeNode('발견됨', false));
     if (isConfirmed(row, shown)) stateCell.appendChild(badgeNode('확인함', true));
+    // 승인 대기는 개입 필요 1순위라 점멸 배지를 함께 다니다(2026-12-14 설계 §2).
+    if (shown === 'needs_approval') stateCell.appendChild(badgeNode('개입 필요', false, 'is-approval'));
     // 진행 중인 원격 조작(요청 뒤 결과가 올 때까지)입니다.
     if (row.pending_action) stateCell.appendChild(badgeNode('조작 중', false));
     tr.appendChild(stateCell);
@@ -5160,6 +5193,7 @@
     head.appendChild(el('span', 'lbl', entry.label));
     if (isDiscovered(row)) head.appendChild(badgeNode('발견됨', false));
     if (isConfirmed(row, shown)) head.appendChild(badgeNode('확인함', true));
+    if (shown === 'needs_approval') head.appendChild(badgeNode('개입 필요', false, 'is-approval'));
     // 죽었거나 오류인 세션에만 단추가 있습니다. 살아 있는 세션에는 없습니다.
     const canAck = (shown === 'dead' || shown === 'errored') && !row.acked;
     if (canAck) {
@@ -7496,6 +7530,21 @@
     clip.appendChild(clipRect);
     const defs = svgEl('defs', 'cf-defs');
     defs.appendChild(clip);
+    // `unknown` 상태 띠의 사선 무늬입니다(2026-12-14 설계 §2). 배경은 투명하고 선만
+    // 그립니다.
+    const hatch = svgEl('pattern', 'cf-hatch');
+    hatch.setAttribute('id', 'cf-hatch');
+    hatch.setAttribute('width', '6');
+    hatch.setAttribute('height', '6');
+    hatch.setAttribute('patternUnits', 'userSpaceOnUse');
+    hatch.setAttribute('patternTransform', 'rotate(45)');
+    const hatchLine = svgEl('line', 'cf-hatch-line');
+    hatchLine.setAttribute('x1', '0');
+    hatchLine.setAttribute('y1', '0');
+    hatchLine.setAttribute('x2', '0');
+    hatchLine.setAttribute('y2', '6');
+    hatch.appendChild(hatchLine);
+    defs.appendChild(hatch);
     const seps = svgEl('g', 'cf-seps');
     // 화면 밖 보낸 쪽의 화살표가 출발하는 맨 위 "다른 세션" 띠입니다(M9 3단계 B). 띠가
     // 필요 없는 그림에서는 숨겨져 자리를 차지하지 않습니다.
