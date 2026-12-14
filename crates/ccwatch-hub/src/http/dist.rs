@@ -201,6 +201,12 @@ mod tests {
             .await
             .expect("create the temp file");
         file.write_all(bytes).await.expect("write the temp file");
+        // `write_all` 은 쓰기를 차단 풀에 맡긴 뒤 **작업이 끝나기 전에** 돌아옵니다.
+        // 토키오 `fs::File` 의 `poll_write` 는 백그라운드 쓰기를 시작해 두고 곧바로
+        // `Ok` 를 돌려주므로(본문 2 MiB 이하는 한 번에 넘어갑니다), 바로 이어서 여는
+        // `metadata` 가 아직 빈 파일을 볼 수 있습니다. `flush` 만 진행 중인 쓰기가
+        // 끝나기를 기다립니다.
+        file.flush().await.expect("flush the temp file");
         (dir, path)
     }
 
