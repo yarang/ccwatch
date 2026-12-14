@@ -189,6 +189,10 @@ pub struct Lane {
     /// 자식이 없으면 비어 있고 응답에 없습니다.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Lane>,
+    /// 숨긴 유령 세션의 줄인지입니다(2026-12-14 설계 §1). 점선 테두리와 낮은
+    /// 불투명도로 그립니다. 아니면 응답에 없습니다.
+    #[serde(skip_serializing_if = "is_false")]
+    pub ghost: bool,
 }
 
 /// 응답에서 거짓인 값을 뺄 때 씁니다(`skip_serializing_if`). 참인 값만 남습니다.
@@ -244,6 +248,9 @@ pub struct ToolUse {
 /// 한 세션의 재료입니다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionHistory {
+    /// 숨긴 유령 세션인지입니다(2026-12-14 설계 §1). `show=ghosts`로 읽을 때만
+    /// 참으로 넘어옵니다.
+    pub ghost: bool,
     /// 세션 id입니다.
     pub session_id: String,
     /// 세션이 도는 기기의 id입니다.
@@ -398,28 +405,25 @@ pub fn timeline(input: TimelineInput) -> Timeline {
             kind: session.kind,
             parent_session_id: session.parent_session_id,
             children: Vec::new(),
+            ghost: session.ghost,
         });
     }
     lanes.sort_by(|a, b| {
         // 최근 `working` 구간이 있는 줄이 먼저 옵니다(2026-12-14 설계 §3). 실제
         // 작업이 화면 위로 오게 하기 위해서입니다. 없는 줄은 맨 뒤입니다.
-        working_key(b)
-            .cmp(&working_key(a))
-            .then_with(|| {
-                a.host
-                    .cmp(&b.host)
-                    .then_with(|| a.project.is_none().cmp(&b.project.is_none()))
-                    .then_with(|| a.project.cmp(&b.project))
-                    .then_with(|| {
-                        a.segments
-                            .first()
-                            .zip(b.segments.first())
-                            .map_or(std::cmp::Ordering::Equal, |(x, y)| {
-                                x.from.cmp(&y.from)
-                            })
-                    })
-                    .then_with(|| a.session_id.cmp(&b.session_id))
-            })
+        working_key(b).cmp(&working_key(a)).then_with(|| {
+            a.host
+                .cmp(&b.host)
+                .then_with(|| a.project.is_none().cmp(&b.project.is_none()))
+                .then_with(|| a.project.cmp(&b.project))
+                .then_with(|| {
+                    a.segments
+                        .first()
+                        .zip(b.segments.first())
+                        .map_or(std::cmp::Ordering::Equal, |(x, y)| x.from.cmp(&y.from))
+                })
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        })
     });
     let lanes = fold_lanes(lanes, &all_parents, input.headless_all);
     Timeline {
@@ -728,6 +732,7 @@ mod tests {
 
     fn history(session: &str, transitions: Vec<SessionChange>) -> SessionHistory {
         SessionHistory {
+            ghost: false,
             session_id: format!("{session}-0123-4567"),
             host_id: 1,
             host: "mac-b".to_owned(),
@@ -1924,10 +1929,7 @@ mod tests {
             .iter()
             .map(|lane| lane.session_id.as_str())
             .collect();
-        assert_eq!(
-            ids,
-            ["bg2-0123-4567", "parent-0123-4567", "bg1-0123-4567"]
-        );
+        assert_eq!(ids, ["bg2-0123-4567", "parent-0123-4567", "bg1-0123-4567"]);
         let child_ids: Vec<&str> = folded.lanes[1]
             .children
             .iter()

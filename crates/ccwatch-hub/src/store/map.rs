@@ -83,7 +83,8 @@ const PAST_HOSTS: &str = "SELECT h.host_id, h.name, t.state
 /// 타임라인의 후보 세션입니다. `to` 또는 그 전에 전이가 하나라도 있는 세션
 /// 가운데 기기·프로젝트가 걸러낸 것입니다. 창 안에 `ended`가 아닌 구간이 있는지는
 /// 순수 함수가 정하므로 여기서는 걸러내지 않습니다. 마지막 프롬프트는 줄의 제목이
-/// 될 수 있는 글입니다(`sessions.name`이 없을 때).
+/// 될 수 있는 글입니다(`sessions.name`이 없을 때). `?4`가 거짓이면 숨긴 유령 세션을
+/// 뺍니다(2026-12-14 설계 §1).
 const CANDIDATES: &str = "SELECT s.session_id, s.host_id, h.name, s.project, s.name,
        s.last_prompt_excerpt, s.entrypoint, s.lineage_kind, s.parent_session_id
     FROM sessions s
@@ -92,6 +93,7 @@ const CANDIDATES: &str = "SELECT s.session_id, s.host_id, h.name, s.project, s.n
                   WHERE t.session_id = s.session_id AND t.at <= ?1)
       AND (?2 IS NULL OR h.name = ?2)
       AND (?3 IS NULL OR s.project = ?3)
+      AND (?4 OR s.session_id NOT IN (SELECT session_id FROM session_hides))
     ORDER BY s.session_id";
 
 /// 창 시작 때의 상태를 정하는 전이입니다. `from` 또는 그 전의 마지막 행(기록한
@@ -201,6 +203,7 @@ impl Store {
                 None,
                 self.idle_after,
                 &self.usage_providers,
+                false,
             )?;
             let hosts = hosts_rows(&conn)?;
             let links = read_map_links(&conn, now, include_links)?;
@@ -272,10 +275,11 @@ impl Store {
         project: Option<&str>,
         all: bool,
     ) -> Result<Timeline, HubError> {
-        self.timeline_with(now, from, to, host, project, all, false)
+        self.timeline_with(now, from, to, host, project, all, false, false)
     }
 
     /// 기간의 상태 구간입니다(`headless_all`이 참이면 임시 실행을 접지 않고 세션마다 한 줄로 둡니다).
+    /// `show_ghosts`가 참이면 숨긴 유령 세션도 줄로 돌려줍니다(2026-12-14 설계 §1).
     #[allow(clippy::too_many_arguments)]
     pub fn timeline_with(
         &self,
@@ -286,14 +290,20 @@ impl Store {
         project: Option<&str>,
         all: bool,
         headless_all: bool,
+        show_ghosts: bool,
     ) -> Result<Timeline, HubError> {
         let conn = self.lock();
         let recorded_since = earliest(&conn)?;
         let candidates: Vec<Candidate> = {
             let mut stmt = conn.prepare_cached(CANDIDATES)?;
-            let rows = stmt.query_map(params![column(to), host, project], candidate_from_row)?;
+            let rows = stmt.query_map(
+                params![column(to), host, project, show_ghosts],
+                candidate_from_row,
+            )?;
             rows.collect::<Result<Vec<_>, rusqlite::Error>>()?
         };
+        // 보여 주는 유령 줄에 표시를 다는 데 쓰는 숨김 사유입니다.
+        let hidden = super::ghost::hidden_map(&conn)?;
         // 문을 한 번만 준비해 후보마다 다시 씁니다.
         let mut entries = conn.prepare_cached(SESSION_ENTRY)?;
         let mut changes = conn.prepare_cached(SESSION_CHANGES)?;
@@ -312,6 +322,7 @@ impl Store {
             parent_session_id,
         } in candidates
         {
+            let ghost = show_ghosts && hidden.contains_key(&session_id);
             if !host_ids.contains(&host_id) {
                 host_ids.push(host_id);
             }
@@ -336,6 +347,7 @@ impl Store {
                 message_from_row,
             )?;
             sessions.push(SessionHistory {
+                ghost,
                 session_id,
                 host_id,
                 host,

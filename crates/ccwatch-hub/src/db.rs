@@ -274,6 +274,19 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX session_links_receiver ON session_links(receiver_session, ts);
     CREATE INDEX session_links_sender ON session_links(sender_session, ts);
     ",
+    // 9: 유령 세션 숨김 표 `session_hides` (docs/ghost-cleanup-state-colors-design-2026-12-14.md §1).
+    //
+    // 숨김은 되돌릴 수 있는 표시일 뿐 데이터를 지우거나 옮기지 않습니다(보관·삭제는
+    // 이후 단계). 사유 코드로 왜 숨겼는지 추적합니다. `ccwatch hub prune`이 쓰고,
+    // 읽기(목록·타임라인)가 `show=ghosts`일 때만 숨긴 행을 돌려줍니다.
+    "
+    CREATE TABLE session_hides (
+        session_id TEXT PRIMARY KEY,
+        reason     TEXT NOT NULL CHECK (reason IN
+                     ('stale_dead', 'never_worked', 'pid_missing', 'tmp_path')),
+        hidden_at  TEXT NOT NULL
+    );
+    ",
 ];
 
 /// 데이터베이스를 열고 스키마를 최신으로 맞춥니다.
@@ -383,6 +396,8 @@ mod tests {
             "usage",
             // M9 1단계가 더한 표입니다(docs/tasks/m9.md §1).
             "session_links",
+            // 유령 세션 숨김 표입니다(2026-12-14 설계 §1).
+            "session_hides",
         ] {
             assert!(
                 tables(&conn).contains(&table.to_owned()),
@@ -500,7 +515,39 @@ mod tests {
             .is_err(),
             "an unknown kind is rejected"
         );
-        assert_eq!(tables(&conn).len(), 10);
+        assert_eq!(tables(&conn).len(), 11);
+        // 숨김 표는 세 열입니다. 사유는 네 코드만 받습니다.
+        assert_eq!(
+            columns(&conn, "session_hides"),
+            ["session_id", "reason", "hidden_at"]
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO session_hides (session_id, reason, hidden_at)
+                 VALUES ('s', 'vanished', 't')",
+                [],
+            )
+            .is_err(),
+            "an unknown reason is rejected"
+        );
+        assert_eq!(
+            conn.execute(
+                "INSERT INTO session_hides (session_id, reason, hidden_at)
+                 VALUES ('s', 'stale_dead', 't')",
+                [],
+            )
+            .expect("a row"),
+            1
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO session_hides (session_id, reason, hidden_at)
+                 VALUES ('s', 'tmp_path', 't')",
+                [],
+            )
+            .is_err(),
+            "the session id is the primary key"
+        );
         // M8 1단계의 사용량 표입니다(docs/tasks/m8.md §1.4). 다섯 열이 기본 키이고
         // 누계 여섯 열과 받은 시각이 따라옵니다.
         assert_eq!(
@@ -1354,7 +1401,11 @@ mod tests {
             versions,
             (1..=i64::try_from(MIGRATIONS.len()).expect("small")).collect::<Vec<i64>>()
         );
-        assert_eq!(MIGRATIONS.len(), 8, "M1, M2, M3, M4, M5-2, M6, M8 and M9");
+        assert_eq!(
+            MIGRATIONS.len(),
+            9,
+            "M1, M2, M3, M4, M5-2, M6, M8, M9 and ghosts"
+        );
 
         // 앞선 두 표의 행은 그대로입니다.
         let (status, pid, proc_start, cwd): (String, Option<i64>, Option<String>, Option<String>) =

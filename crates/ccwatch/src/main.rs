@@ -13,6 +13,8 @@
 //! - `hub`: 여러 기기의 세션을 모아 화면으로 내보냅니다 (M1). `hub notify-test`는
 //!   알림 설정을 시험합니다 (M2). 화면이 요청한 원격 조작을 기기에 건네고 결과를
 //!   적습니다 (M3). `[dist]`가 있으면 설치 스크립트와 실행 파일도 내보냅니다 (M4).
+//!   `hub prune`은 유령 세션 후보와 사유를 출력하고 `--apply`로 숨깁니다 (되돌릴 수
+//!   있는 표시일 뿐 데이터를 지우지 않습니다).
 //! - `token`: 기기가 자기 토큰을 만들고(`token init`) 허브에 보낼 해시 블록을
 //!   출력합니다(M4). 토큰 자체는 기기 밖으로 나가지 않습니다.
 //! - `usage`: 토큰 사용량(M8). `usage backfill`이 과거 기록 파일의 토큰 수를 모델·
@@ -179,6 +181,16 @@ enum HubAction {
     },
     /// 알림 sink마다 시험 메시지를 한 건 보내고 결과를 한 줄씩 출력합니다 (허브를 띄우지 않음)
     NotifyTest,
+    /// 유령 세션 후보와 사유를 출력합니다 (기본은 시험 실행, --apply로 숨김 적용)
+    Prune {
+        /// 후보만 출력하고 아무것도 쓰지 않습니다 (명시적으로 쓰지 않아도 기본 동작입니다)
+        #[arg(long)]
+        dry_run: bool,
+
+        /// 판정 결과대로 숨김을 적용합니다 (데이터는 지우지 않고 show=ghosts로 다시 볼 수 있음)
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+    },
 }
 
 /// `ls`의 인자입니다.
@@ -268,10 +280,11 @@ fn main() -> ExitCode {
                 config: args.config,
             };
             match args.action {
-                // 토큰 만들기와 알림 시험은 로그를 켜지 않습니다. stdout에는 결과만
-                // 담깁니다. 시험이 하나라도 실패하면 exit 1입니다.
+                // 토큰 만들기와 알림 시험, 유령 정리는 로그를 켜지 않습니다. stdout에는
+                // 결과만 담깁니다. 시험이 하나라도 실패하면 exit 1입니다.
                 Some(HubAction::GenToken { name }) => hub_cmd::gen_token(&name),
                 Some(HubAction::NotifyTest) => hub_cmd::notify_test(hub_args),
+                Some(HubAction::Prune { apply, .. }) => hub_cmd::prune(hub_args, apply),
                 None => {
                     logging::init();
                     hub_cmd::serve(hub_args)

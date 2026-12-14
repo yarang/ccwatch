@@ -4446,6 +4446,14 @@
     return tr;
   }
 
+  // 유령 숨김 사유(2026-12-14 설계 §1)의 화면 이름입니다.
+  const GHOST_REASONS = new Map(Object.entries({
+    stale_dead: '오래된 죽음',
+    never_worked: '작업 없음',
+    pid_missing: '프로세스 없음',
+    tmp_path: '임시 경로',
+  }));
+
   function rowNode(shown, row, depth) {
     const entry = BY_KEY.get(shown) || { icon: '?', label: shown };
     const tr = el('tr', 's-' + shown);
@@ -4455,6 +4463,10 @@
       tr.dataset.depth = String(depth);
       if (depth >= 2) tr.classList.add('is-child-deep');
     }
+    // 숨긴 유령 세션은 `show=ghosts`로 읽은 행에만 옵니다. 점선·투명도로 물러나게
+    // 하고 사유를 알립니다.
+    const ghostReason = typeof row.ghost_reason === 'string' ? row.ghost_reason : '';
+    if (ghostReason) tr.classList.add('is-ghost');
 
     const stateCell = el('td', 'state');
     stateCell.appendChild(el('span', 'ico', entry.icon));
@@ -4463,6 +4475,10 @@
     if (isConfirmed(row, shown)) stateCell.appendChild(badgeNode('확인함', true));
     // 승인 대기는 개입 필요 1순위라 점멸 배지를 함께 다니다(2026-12-14 설계 §2).
     if (shown === 'needs_approval') stateCell.appendChild(badgeNode('개입 필요', false, 'is-approval'));
+    if (ghostReason) {
+      const ghost = badgeNode('유령 · ' + (GHOST_REASONS.get(ghostReason) || ghostReason), false);
+      stateCell.appendChild(ghost);
+    }
     // 진행 중인 원격 조작(요청 뒤 결과가 올 때까지)입니다.
     if (row.pending_action) stateCell.appendChild(badgeNode('조작 중', false));
     tr.appendChild(stateCell);

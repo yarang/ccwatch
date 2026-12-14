@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 유령 세션 정리 · 상태 색상 재정의 · 타임라인 개선 (2026-12-14)
+- 타임라인: 조상 없는 임시 실행(headless) 세션도 제 줄로 그림("백그라운드 실행" 묶음 폐지), 최근 `working` 구간이 있는 줄을 먼저 정렬해 실제 작업이 위로 오게 함
+- 상태 색상 재정의: `unknown`은 채우기 색 제거 후 투명 바탕 사선 무늬(SVG `<pattern>`·CSS), `needs_approval` 진한 amber + 점멸 배지("개입 필요", `prefers-reduced-motion`에서는 정지), `dead` 채도 낮춤(#8a7a9e/#a08fb5), `starting` 회녹색, 유령 표시(점선 테두리 + 40% 투명도)
+- 유령 세션 판정·숨김(soft): `session_hides` 표(DB 마이그레이션 9), 판정 기준 4가지(`stale_dead`·`never_worked`·`pid_missing`·`tmp_path`), `ccwatch hub prune [--dry-run|--apply]` CLI, 기본 목록·타임라인에서 제외하고 `?show=ghosts`로 사유와 함께 다시 보기 (보관·자동 삭제는 미구현)
+
 ### M10 (진행 중) — 릴리스 배포 (2단계)
 - 빌드 메타데이터 버전 문자열 추가: `ccwatch --version`에 커밋·날짜 표시(`0.1.0 (abc1234 2026-12-12)`), 에이전트 하트비트 `agent_version`에 SemVer 빌드 메타데이터(`0.1.0+abc1234`, dirty 트리면 `-dirty`, git 정보 없으면 `0.1.0+unknown`) 적용(`crates/ccwatch-core/build.rs`, `CCWATCH_BUILD_COMMIT` 환경 변수 지원)
 - GitHub Actions 워크플로 추가: PR·`main` 검증용 `.github/workflows/ci.yml`(Linux `fmt`·`clippy`·`test`·UI 하네스·`check-public.sh` 및 macOS `cargo test`) 및 태그 `v*` 크로스 빌드·`SHA256SUMS`·GitHub Release 게시용 `.github/workflows/release.yml`

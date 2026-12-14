@@ -1498,6 +1498,100 @@ async fn an_ended_session_stops_where_it_ended_and_no_bar_is_ever_ended() {
     assert!(!body.contains("href=\"#/s/s-ended\""), "{body}");
 }
 
+// ---- 유령 세션 숨김 (2026-12-14 설계 §1) ----
+
+#[tokio::test]
+async fn hidden_ghosts_leave_the_views_and_show_ghosts_brings_them_back() {
+    let hub = test_app();
+    seed_online(&hub).await;
+    // 나흘 전에 죽은 세션입니다(`stale_dead` 후보).
+    dead_for_days(&hub.app, 7, "s-dead").await;
+
+    // 숨기기 전에는 `all=1`로 보입니다.
+    let before = get(&hub.app, "/api/v1/timeline?all=1")
+        .await
+        .1
+        .expect("json");
+    assert!(lane_ids(&before).contains(&"s-dead"));
+
+    // 허브와 같은 데이터베이스를 열어 `prune --apply`가 하는 일을 합니다.
+    let store = Store::open(&hub.db, time::Duration::seconds(1_800)).expect("open");
+    let found = store
+        .ghost_candidates(Timestamp::now())
+        .expect("candidates");
+    assert_eq!(
+        found
+            .iter()
+            .map(|c| (c.session_id.as_str(), c.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [("s-dead", "stale_dead")],
+        "only the four-days-dead session is a ghost"
+    );
+    let report = store.apply_ghost_hides(Timestamp::now()).expect("apply");
+    assert_eq!((report.hidden, report.kept, report.unhidden), (1, 0, 0));
+
+    // 기본 목록·타임라인에서 빠집니다.
+    let timeline = get(&hub.app, "/api/v1/timeline?all=1")
+        .await
+        .1
+        .expect("json");
+    assert_eq!(lane_ids(&timeline), ["s-working", "s-approval"]);
+    let sessions = get(&hub.app, "/api/v1/sessions?all=1")
+        .await
+        .1
+        .expect("json");
+    let listed: Vec<&str> = sessions["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .map(|row| row["session_id"].as_str().expect("id"))
+        .collect();
+    assert!(!listed.contains(&"s-dead"), "{listed:?}");
+
+    // `show=ghosts`로 다시 보입니다. 표시(유령)와 사유가 함께 옵니다.
+    let shown = get(&hub.app, "/api/v1/timeline?all=1&show=ghosts")
+        .await
+        .1
+        .expect("json");
+    assert!(lane_ids(&shown).contains(&"s-dead"));
+    let ghost_lane = shown["lanes"]
+        .as_array()
+        .expect("lanes")
+        .iter()
+        .find(|lane| lane["session_id"] == "s-dead")
+        .expect("the ghost lane");
+    assert_eq!(ghost_lane["ghost"], true);
+    let sessions = get(&hub.app, "/api/v1/sessions?all=1&show=ghosts")
+        .await
+        .1
+        .expect("json");
+    let ghost_row = sessions["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .find(|row| row["session_id"] == "s-dead")
+        .expect("the ghost row");
+    assert_eq!(ghost_row["ghost_reason"], "stale_dead");
+    // 그림도 같은 규칙입니다: 기본에서는 링크가 없고 `show=ghosts`에만 있습니다.
+    let (_, _, body) = get_raw(&hub.app, "/api/v1/timeline.svg?all=1").await;
+    let body = String::from_utf8(body).expect("UTF-8");
+    assert!(!body.contains("href=\"#/s/s-dead\""), "{body}");
+    let (_, _, body) = get_raw(&hub.app, "/api/v1/timeline.svg?all=1&show=ghosts").await;
+    let body = String::from_utf8(body).expect("UTF-8");
+    assert!(body.contains("href=\"#/s/s-dead\""), "{body}");
+    assert!(body.contains("ct-ghost"), "{body}");
+
+    // `show`는 `ghosts`만 받습니다.
+    for path in [
+        "/api/v1/timeline?show=all",
+        "/api/v1/timeline.svg?show=1",
+        "/api/v1/sessions?show=ghosts&show=ghosts",
+    ] {
+        let (status, _, _) = get_raw(&hub.app, path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn a_session_dead_before_the_window_has_a_lane_only_with_all() {
     let hub = test_app();

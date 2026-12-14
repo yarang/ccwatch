@@ -56,6 +56,7 @@ pub mod actions;
 pub mod activity;
 pub mod alerts;
 pub mod detail;
+pub mod ghost;
 pub mod kv;
 pub mod links;
 pub mod map;
@@ -1180,7 +1181,7 @@ impl Store {
     /// 최근 것부터입니다. `display_state`는 읽는 시점의 기기 상태와 `idle_after`로
     /// 정합니다.
     pub fn sessions_json(&self, now: Timestamp, all: bool) -> Result<Vec<Value>, HubError> {
-        self.sessions_json_filtered(now, all, None)
+        self.sessions_json_filtered(now, all, None, false)
     }
 
     /// 부모 세션 id로 걸러낸 세션 목록입니다(M9 3단계, `GET /api/v1/sessions?parent=`).
@@ -1192,6 +1193,7 @@ impl Store {
         now: Timestamp,
         all: bool,
         parent: Option<&str>,
+        show_ghosts: bool,
     ) -> Result<Vec<Value>, HubError> {
         let conn = self.lock();
         sessions_rows(
@@ -1201,6 +1203,7 @@ impl Store {
             parent,
             self.idle_after,
             &self.usage_providers,
+            show_ghosts,
         )
     }
 }
@@ -1229,6 +1232,7 @@ fn sessions_rows(
     parent: Option<&str>,
     idle_after: Duration,
     providers: &Providers,
+    show_ghosts: bool,
 ) -> Result<Vec<Value>, HubError> {
     let mut sessions: Vec<(u16, i64, String, Value)> = Vec::new();
     let mut stmt = conn.prepare_cached(select_sessions!("ORDER BY session_id"))?;
@@ -1239,6 +1243,9 @@ fn sessions_rows(
     let usage = usage::usage_by_session(conn, providers)?;
     // 자식이 있는 세션과 자식 수입니다(M9 2단계). 묶음 질의 하나로 읽습니다.
     let children = children_counts(conn, None)?;
+    // 숨긴 유령 세션과 사유입니다(2026-12-14 설계 §1). 기본으로는 빼고,
+    // `show_ghosts`면 사유(`ghost_reason`)를 붙여 돌려줍니다.
+    let hidden = ghost::hidden_map(conn)?;
     let rows = stmt.query_map([], session_from_row)?;
     for row in rows {
         let session = row?;
@@ -1254,6 +1261,9 @@ fn sessions_rows(
         if !all && display == DisplayState::Ended {
             continue;
         }
+        if hidden.contains_key(&session.view.session_id) && !show_ghosts {
+            continue;
+        }
         let acked = session.acked_at.is_some();
         let mut json = session_json(
             &session,
@@ -1263,6 +1273,9 @@ fn sessions_rows(
             pending.get(&session.view.session_id),
             children_of(&children, &session),
         );
+        if let Some(reason) = hidden.get(&session.view.session_id) {
+            json["ghost_reason"] = Value::String(reason.as_str().to_owned());
+        }
         if let Some(usage) = usage.get(&session.view.session_id) {
             json["usage"] = usage.clone();
         }
@@ -3590,3 +3603,7 @@ mod m9_tests;
 /// 둡니다.
 #[cfg(test)]
 mod m9_2_tests;
+
+/// 유령 세션 시험(판정·숨김·읽기 걸러냄, 2026-12-14 설계 §1)도 따로 둡니다.
+#[cfg(test)]
+mod ghost_tests;

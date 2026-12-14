@@ -2267,10 +2267,15 @@ mod tests {
             2,
             "approval is bold and the unknown hatch has a thin outline"
         );
-        assert!(style.contains("cm-s-unknown .cm-stripe"), "the stripe is hatched");
-        assert!(style.contains("rect.cm-swatch.cm-s-unknown"), "the swatch is hatched");
-        assert!(style
-            .contains("fill:url(#ccwmap-hatch);stroke:var(--m-unknown);stroke-width:.5;"));
+        assert!(
+            style.contains("cm-s-unknown .cm-stripe"),
+            "the stripe is hatched"
+        );
+        assert!(
+            style.contains("rect.cm-swatch.cm-s-unknown"),
+            "the swatch is hatched"
+        );
+        assert!(style.contains("fill:url(#ccwmap-hatch);stroke:var(--m-unknown);stroke-width:.5;"));
         assert!(style.contains(".cm-hatch{stroke:var(--m-unknown);}"));
         assert_eq!(
             style.matches(".cm-card{stroke:").count(),

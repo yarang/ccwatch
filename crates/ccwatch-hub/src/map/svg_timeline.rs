@@ -540,9 +540,10 @@ fn write_lane(
     // 제목이 줄의 이름입니다. 넘치는 글은 말줄임표로 자르고 전체는 설명에 있습니다.
     let label = format!("{host} · {title}");
     let shown = fit(&label, LABEL - LABEL_GAP, LABEL_FONT);
+    let ghost_class = if lane.ghost { " ct-ghost" } else { "" };
     put!(
         out,
-        "<a class=\"ct-link\" href=\"#/s/{}\"><title>",
+        "<a class=\"ct-link{ghost_class}\" href=\"#/s/{}\"><title>",
         encode_component(&lane.session_id)
     );
     escape_into(out, &tip);
@@ -620,9 +621,10 @@ fn write_child_lane(
         stamp_text(last.to),
         duration_text(last.to, first.from)
     );
+    let ghost_class = if child.ghost { " ct-ghost" } else { "" };
     put!(
         out,
-        "<a class=\"ct-child-link\" href=\"#/s/{}\"><title>",
+        "<a class=\"ct-child-link{ghost_class}\" href=\"#/s/{}\"><title>",
         encode_component(&child.session_id)
     );
     escape_into(out, &tip);
@@ -1084,6 +1086,12 @@ fn write_style(out: &mut String) {
         out,
         ".{CLASS} .ct-s-unknown .ct-bar,         .{CLASS} .ct-s-unknown .ct-child-bar,         .{CLASS} rect.ct-s-unknown{{fill:url(#{HATCH_ID});stroke:var(--m-unknown);stroke-width:.5;         }}.{CLASS} .ct-hatch{{stroke:var(--m-unknown);}}"
     );
+    // 유령 세션의 줄입니다(2026-12-14 설계 §1·§2): 점선 테두리에 40% 투명도로
+    // 물러나게 그립니다. `show=ghosts`로 볼 때만 있습니다.
+    put!(
+        out,
+        ".{CLASS} .ct-ghost{{opacity:.4;         }}.{CLASS} .ct-ghost .ct-bar{{stroke:var(--m-text);stroke-width:1;stroke-dasharray:3 2;         }}.{CLASS} .ct-ghost .ct-child-bar{{stroke:var(--m-text);stroke-width:.8;stroke-dasharray:2 2;}}"
+    );
     for mark in MARKS {
         put!(out, ".{CLASS} .ct-k-{0}{{--c:var(--m-{0});}}", mark.key);
     }
@@ -1238,6 +1246,7 @@ mod tests {
             kind: SessionKind::Interactive,
             parent_session_id: None,
             children: Vec::new(),
+            ghost: false,
         }
     }
 
@@ -2872,10 +2881,7 @@ mod tests {
         assert_eq!(tags(&svg, "a", "ct-child-link").len(), 100);
 
         // 조상 없는 임시 실행만 있어도 빈 안내 대신 제 줄을 그립니다.
-        let bg_only = model(
-            3 * HOUR,
-            tl.lanes[50..].to_vec(),
-        );
+        let bg_only = model(3 * HOUR, tl.lanes[50..].to_vec());
         let bg_svg = render(&bg_only, at(T0 + 4 * HOUR));
         assert_well_formed(&bg_svg);
         assert_laid_out(&bg_svg);

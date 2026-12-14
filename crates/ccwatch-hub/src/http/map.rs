@@ -4,7 +4,7 @@
 //! GET /api/v1/map?at=<RFC3339>&all=0|1&headless=all&links=0|1        시점의 구조 (JSON)
 //! GET /api/v1/map.svg?at=<RFC3339>&all=0|1&headless=all&links=0|1&download=0|1
 //!                                                                 시점의 구조 (SVG)
-//! GET /api/v1/timeline?from=&to=&host=&project=&all=0|1&headless=all
+//! GET /api/v1/timeline?from=&to=&host=&project=&all=0|1&headless=all&show=ghosts
 //!                                                                 세션별 상태 구간 (JSON)
 //! GET /api/v1/timeline.svg?from=&to=&host=&project=&all=&headless=&download=0|1
 //!                                                                 세션별 상태 구간 (SVG)
@@ -68,6 +68,7 @@ use crate::http::detail::single;
 use crate::http::overview::flag;
 use crate::http::overview::flag_or;
 use crate::http::overview::include_ended;
+use crate::http::overview::show_ghosts;
 use crate::map::Snapshot;
 use crate::map::Timeline;
 use crate::map::check_range;
@@ -272,6 +273,7 @@ async fn read_timeline(
         project,
         all,
         headless_all,
+        show_ghosts,
     } = query;
     state
         .blocking(move |store| {
@@ -284,6 +286,7 @@ async fn read_timeline(
                 project.as_deref(),
                 all,
                 headless_all,
+                show_ghosts,
             )?;
             Ok((timeline, now))
         })
@@ -315,6 +318,8 @@ struct TimelineQuery {
     all: bool,
     /// 임시 실행을 접지 않고 세션마다 한 줄로 둡니다(`headless=all`).
     headless_all: bool,
+    /// 숨긴 유령 세션의 줄도 돌려줍니다(`show=ghosts`, 2026-12-14 설계 §1).
+    show_ghosts: bool,
 }
 
 /// `timeline`의 질의를 읽고 기본값을 채웁니다. 기간도 여기서 검사합니다.
@@ -343,6 +348,7 @@ fn timeline_query(query: Option<&str>, now: Timestamp) -> Result<TimelineQuery, 
         project: name(query, "project")?,
         all: flag(query, "all")?,
         headless_all: show_all_headless(query)?,
+        show_ghosts: show_ghosts(query)?,
     })
 }
 

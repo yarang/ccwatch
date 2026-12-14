@@ -6,7 +6,8 @@
 //! - `GET /api/v1/hosts` → `{"server_time": …, "hosts": [행, …]}`
 //! - `GET /api/v1/sessions?all=0|1` → `{"server_time": …, "idle_after_secs": …,
 //!   "sessions": [행, …], "projects": […]}`. `all=1`이 아니면 `ended`를 뺍니다.
-//!   `projects`는 프로젝트 필터의 선택지입니다(M2 §4).
+//!   `projects`는 프로젝트 필터의 선택지입니다(M2 §4). 숨긴 유령 세션도 기본으로
+//!   빼며 `show=ghosts`면 사유(`ghost_reason`)와 함께 돌려줍니다(2026-12-14 설계 §1).
 //! - `GET /api/v1/stream` → SSE. `ready`, `host`, `session`, `reset` 이벤트.
 //!
 //! `server_time`을 함께 주는 이유는 화면이 브라우저 시계 대신 허브 시계로
@@ -32,6 +33,7 @@ use tower::ServiceBuilder;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::error::AppError;
+use crate::http::detail::single;
 use crate::http::map::name;
 use crate::sse;
 use crate::state::AppState;
@@ -97,18 +99,32 @@ async fn sessions(
     let raw = query.as_deref();
     let all = include_ended(raw)?;
     let parent = name(raw, "parent")?;
+    let ghosts = show_ghosts(raw)?;
     let response = state
         .blocking(move |store| {
             let now = Timestamp::now();
             Ok(SessionsResponse {
                 server_time: now,
                 idle_after_secs: store.idle_after_secs(),
-                sessions: store.sessions_json_filtered(now, all, parent.as_deref())?,
+                sessions: store.sessions_json_filtered(now, all, parent.as_deref(), ghosts)?,
                 projects: store.projects()?,
             })
         })
         .await?;
     Ok(Json(response))
+}
+
+/// `show` 질의 매개변수를 읽습니다(2026-12-14 설계 §1). 없으면 `false`(숨긴 유령
+/// 세션을 뺍니다), `show=ghosts`면 `true`(사유와 함께 다시 보여 줍니다). 그 밖의
+/// 값이나 중복은 400입니다. 타임라인 두 끝점도 같은 함수로 읽습니다.
+pub(crate) fn show_ghosts(query: Option<&str>) -> Result<bool, AppError> {
+    match single(query, "show")? {
+        None => Ok(false),
+        Some("ghosts") => Ok(true),
+        Some(other) => Err(AppError::BadRequest(format!(
+            "the query parameter `show` must be \"ghosts\", not {other:?}"
+        ))),
+    }
 }
 
 /// `all` 질의 매개변수를 읽습니다. 없으면 `false`입니다(`0`·`false`·`1`·`true`만
@@ -212,6 +228,26 @@ mod tests {
         ] {
             let err = all_of(Some(bad)).expect_err("must be rejected");
             assert!(err.contains("all"), "{bad:?} -> {err}");
+        }
+    }
+
+    #[test]
+    fn the_show_parameter_accepts_only_ghosts() {
+        let parse = |q: Option<&str>| show_ghosts(q).map_err(|err| err.to_string());
+        assert_eq!(parse(None), Ok(false));
+        assert_eq!(parse(Some("")), Ok(false));
+        assert_eq!(parse(Some("all=1")), Ok(false));
+        assert_eq!(parse(Some("show=ghosts")), Ok(true));
+        assert_eq!(parse(Some("all=1&show=ghosts")), Ok(true));
+        for bad in [
+            "show",
+            "show=",
+            "show=all",
+            "show=ghost",
+            "show=ghosts&show=ghosts",
+        ] {
+            let err = parse(Some(bad)).expect_err("must reject invalid show");
+            assert!(err.contains("`show`"), "{bad:?} -> {err}");
         }
     }
 

@@ -21,6 +21,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use ccwatch_core::envelope::Timestamp;
 use ccwatch_hub::HubConfig;
 use ccwatch_hub::sha256_hex;
 use common::Sandbox;
@@ -712,4 +713,121 @@ fn notify_test_needs_a_notify_table_and_a_sink() {
     let (code, _, stderr) = notify_test(&sandbox, &sandbox.root().join("missing.toml"));
     assert_eq!(code, Some(1));
     assert!(stderr.contains("missing.toml"), "{stderr}");
+}
+
+// ---- 유령 세션 정리 (2026-12-14 설계 §1) ----
+
+/// 유령 세션 시험의 재료입니다: 나흘 전에 마지막 이벤트가 온 죽은 세션 하나와
+/// 방금 시작한 세션 하나입니다. `hub prune`은 서버를 띄우지 않고 이 데이터베이스를
+/// 곧바로 읽습니다.
+fn seed_ghosts(db: &Path, config: &Path) {
+    // 저장소를 한 번 열어 스키마를 만듭니다.
+    drop(ccwatch_hub::Store::open(db, time::Duration::seconds(1_800)).expect("open the store"));
+    let now = Timestamp::now();
+    let days_ago = |days: i64| {
+        now.checked_sub(time::Duration::days(days))
+            .expect("valid")
+            .to_string()
+    };
+    let conn = rusqlite::Connection::open(db).expect("open the database");
+    conn.execute(
+        "INSERT INTO hosts (name, status) VALUES ('mac-b', 'online')",
+        [],
+    )
+    .expect("host");
+    conn.execute(
+        "INSERT INTO sessions (session_id, host_id, pid, project, state, state_since,
+                               last_event_at, started_at, view_json)
+         VALUES ('dead-old', 1, NULL, '~/working/a', 'dead', ?1, ?1, ?1, ?2)",
+        rusqlite::params![days_ago(4), "{}"],
+    )
+    .expect("dead session");
+    conn.execute(
+        "INSERT INTO transitions (at, kind, session_id, host_id, state)
+         VALUES (?1, 'session', 'dead-old', 1, 'dead')",
+        rusqlite::params![days_ago(4)],
+    )
+    .expect("dead transition");
+    conn.execute(
+        "INSERT INTO sessions (session_id, host_id, pid, project, state, state_since,
+                               last_event_at, started_at, view_json)
+         VALUES ('fresh', 1, NULL, '~/working/a', 'working', ?1, ?1, ?1, ?2)",
+        rusqlite::params![now.to_string(), "{}"],
+    )
+    .expect("fresh session");
+    conn.execute(
+        "INSERT INTO transitions (at, kind, session_id, host_id, state)
+         VALUES (?1, 'session', 'fresh', 1, 'working')",
+        rusqlite::params![now.to_string()],
+    )
+    .expect("fresh transition");
+    // `hub prune`이 읽는 최소한의 설정 파일입니다.
+    let text = format!(
+        "listen = '127.0.0.1:7878'\ndb = '{}'\n[[hosts]]\nname = 'mac-b'\ntoken_sha256 = '{}'\n",
+        db.display(),
+        sha256_hex("token"),
+    );
+    std::fs::write(config, text).expect("write the config");
+}
+
+/// `ccwatch hub prune …`을 실행해 (성공 여부, stdout, stderr)를 돌려줍니다.
+fn prune(sandbox: &Sandbox, config: &Path, extra: &[&str]) -> (bool, String, String) {
+    let mut command = sandbox.command();
+    command
+        .args(["hub", "prune"])
+        .arg("--config")
+        .arg(config)
+        .args(extra);
+    let output = command.output().expect("run ccwatch hub prune");
+    (
+        output.status.success(),
+        text(&output.stdout),
+        text(&output.stderr),
+    )
+}
+
+#[test]
+fn prune_dry_run_lists_candidates_and_apply_hides_them() {
+    let sandbox = Sandbox::new();
+    let db = sandbox.root().join("hub.db");
+    let config = sandbox.root().join("hub.toml");
+    seed_ghosts(&db, &config);
+
+    // 시험 실행(기본): 후보와 사유를 출력하고 아무것도 쓰지 않습니다.
+    let (ok, stdout, stderr) = prune(&sandbox, &config, &["--dry-run"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("stale_dead"), "{stdout}");
+    assert!(stdout.contains("오래된 죽음"), "{stdout}");
+    assert!(stdout.contains("dead-old"), "{stdout}");
+    assert!(!stdout.contains(" fresh "), "{stdout}");
+    assert!(stdout.contains("유령 후보 1개"), "{stdout}");
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open");
+        let hides: i64 = conn
+            .query_row("SELECT COUNT(*) FROM session_hides", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(hides, 0, "dry-run writes nothing");
+    }
+
+    // 적용: 숨김 표를 채우고 다시 실행하면 유지됩니다.
+    let (ok, stdout, stderr) = prune(&sandbox, &config, &["--apply"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("1개 숨김"), "{stdout}");
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open");
+        let (id, reason): (String, String) = conn
+            .query_row("SELECT session_id, reason FROM session_hides", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("the hide row");
+        assert_eq!((id.as_str(), reason.as_str()), ("dead-old", "stale_dead"));
+    }
+    let (ok, stdout, stderr) = prune(&sandbox, &config, &["--apply"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("1개 숨김 유지"), "{stdout}");
+
+    // `--dry-run`과 `--apply`를 함께 쓸 수 없습니다.
+    let (ok, _, stderr) = prune(&sandbox, &config, &["--dry-run", "--apply"]);
+    assert!(!ok, "conflicting flags must fail");
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
 }
