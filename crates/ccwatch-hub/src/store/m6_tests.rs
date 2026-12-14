@@ -1237,7 +1237,9 @@ fn the_timeline_follows_transitions_events_and_heartbeats() {
         ]
     );
 
-    // 줄은 기기 → 프로젝트 → 첫 구간 시작 순이고, 걸러낸 이름과 글자까지 같아야 합니다.
+    // 줄은 최근 `working` 구간이 있는 줄 먼저이고(2026-12-14 설계 §3), 없으면 기기 →
+    // 프로젝트 → 첫 구간 시작 순입니다. `x`는 창의 끝까지 작업 중이고 `w`는 200초에
+    // 승인 대기로 바뀌었으므로 `x`가 위입니다. `m`은 기기가 끊겨 `unknown`이라 맨 뒤입니다.
     ingest(
         &hub.store,
         MAC_C,
@@ -1262,9 +1264,9 @@ fn the_timeline_follows_transitions_events_and_heartbeats() {
             .map(|lane| lane.session_id.clone())
             .collect()
     };
-    assert_eq!(names(None, None), ["w", "x", "m"]);
+    assert_eq!(names(None, None), ["x", "w", "m"]);
     assert_eq!(names(Some(MAC_C), None), ["m"]);
-    assert_eq!(names(Some(MAC_B), None), ["w", "x"]);
+    assert_eq!(names(Some(MAC_B), None), ["x", "w"]);
     assert_eq!(names(None, Some(CCWATCH_PROJECT)), ["m"]);
     assert_eq!(names(None, Some("~/working/nope")), Vec::<String>::new());
     assert_eq!(names(Some("nope"), None), Vec::<String>::new());

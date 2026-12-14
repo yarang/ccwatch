@@ -1454,7 +1454,9 @@ async fn an_ended_session_stops_where_it_ended_and_no_bar_is_ever_ended() {
     // 끝난 구간은 어디에도 없습니다. 일한 세션은 끝난 시각에서 멈추고, 기간 안에
     // `ended` 구간만 있는 `s-ended`(끝난 이벤트 하나뿐)는 줄이 아예 없습니다.
     let timeline = get(&hub.app, "/api/v1/timeline").await.1.expect("json");
-    assert_eq!(lane_ids(&timeline), ["s-working", "s-approval", "s-done"]);
+    // 줄은 최근 `working` 구간이 있는 줄 먼저입니다: 지금도 작업 중인 `s-working`,
+    // 기간 안에 일하고 끝난 `s-done`, 작업 구간이 없는 `s-approval` 차례입니다.
+    assert_eq!(lane_ids(&timeline), ["s-working", "s-done", "s-approval"]);
     let finished = lane_of(&timeline, "s-done");
     assert_eq!(states(finished), ["starting", "working"]);
     assert_eq!(finished["segments"][1]["tools"], json!(["Edit"]));
@@ -1481,7 +1483,7 @@ async fn an_ended_session_stops_where_it_ended_and_no_bar_is_ever_ended() {
         .await
         .1
         .expect("json");
-    assert_eq!(lane_ids(&all), ["s-working", "s-approval", "s-done"]);
+    assert_eq!(lane_ids(&all), ["s-working", "s-done", "s-approval"]);
     assert!(
         !serde_json::to_string(&all)
             .expect("serializable")
@@ -1509,8 +1511,8 @@ async fn a_session_dead_before_the_window_has_a_lane_only_with_all() {
         .await
         .1
         .expect("json");
-    // 줄은 첫 구간 시작 순이라 창의 시작에서 잘린 죽은 줄이 먼저입니다.
-    assert_eq!(lane_ids(&all), ["s-dead", "s-working", "s-approval"]);
+    // 창 안에 작업 구간이 있는 줄이 먼저이고, 창 내내 죽어 있던 줄은 맨 뒤입니다.
+    assert_eq!(lane_ids(&all), ["s-working", "s-dead", "s-approval"]);
     let dead = lane_of(&all, "s-dead");
     assert_eq!(states(dead), ["dead"]);
     assert_eq!(dead["segments"][0]["from"], all["from"]);
@@ -2000,11 +2002,13 @@ async fn map_and_timeline_fold_headless_by_default_and_headless_all_restores_fla
     assert!(!flat_svg.contains("class=\"cm-badge-text\""));
     assert!(!flat_svg.contains("백그라운드 실행"));
 
-    // 2. 타임라인 JSON·SVG: 기본 접기 vs headless=all.
+    // 2. 타임라인 JSON·SVG: 기본 접기 vs headless=all. 조상 없는 임시 실행(bg1·bg2)도
+    // 제 줄을 갖습니다(2026-12-14 설계 §3). `working` 구간이 있는 것은 부모뿐이라
+    // 부모가 가장 위이고, 나머지는 첫 구간 시작 순입니다.
     let (status, json) = get(&hub.app, "/api/v1/timeline").await;
     assert_eq!(status, StatusCode::OK);
     let folded_tl = json.expect("json");
-    assert_eq!(folded_tl["lanes"].as_array().expect("lanes").len(), 1);
+    assert_eq!(lane_ids(&folded_tl), ["parent-0001", "bg-0001", "bg-0002"]);
     assert_eq!(
         folded_tl["lanes"][0]["children"]
             .as_array()
@@ -2013,19 +2017,13 @@ async fn map_and_timeline_fold_headless_by_default_and_headless_all_restores_fla
         4,
         "c1 + c2 + c3 + grand all ran in the window"
     );
-    assert_eq!(
-        folded_tl["background"]
-            .as_array()
-            .expect("background")
-            .len(),
-        2
-    );
 
     let (status, _, tl_bytes) = get_raw(&hub.app, "/api/v1/timeline.svg").await;
     assert_eq!(status, StatusCode::OK);
     let tl_svg = String::from_utf8(tl_bytes).expect("utf8");
     assert!(tl_svg.contains("↳ 하위 실행 4개"), "{tl_svg}");
-    assert!(tl_svg.contains("백그라운드 실행 (2개)"), "{tl_svg}");
+    assert!(tl_svg.contains("mac-b · 백그라운드 1"), "{tl_svg}");
+    assert!(tl_svg.contains("mac-b · 백그라운드 2"), "{tl_svg}");
 
     let (status, json) = get(&hub.app, "/api/v1/timeline?headless=all").await;
     assert_eq!(status, StatusCode::OK);

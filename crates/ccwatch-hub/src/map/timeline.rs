@@ -13,9 +13,13 @@
 //! `ended` 구간은 돌려주지도 그리지도 않습니다. 줄은 세션이 끝난 시각에서 그냥
 //! 멈춥니다(끝난 뒤의 오래된 회색 막대는 아무것도 알려 주지 못합니다). 그래서
 //! 창 안에 `ended`가 아닌 구간이 하나라도 있어야 줄이 됩니다. 창 안의 구간이
-//! 모두 `dead`인 줄은 창이 시작하기 전에 이미 죽어 있었다면 뺍니다. 죽은 시점이
+//! 모두 `dead`인 줄은 창이 시작하기 전에 이미 죽어 있었다면 뺍니다. 죽은 시각이
 //! 창 안에 있으면(창에서 죽는 모습이 보이면) 넣습니다. `all`이면 창 내내 죽어
 //! 있던 줄도 넣습니다.
+//!
+//! 임시 실행(headless)도 줄이 됩니다(2026-12-14 설계 §3). 같은 기기에서 보이는
+//! 대화형 조상이 있는 임시 실행만 조상 줄 아래 갈래로 접히고, 조상이 없는 것은
+//! 제 줄을 갖습니다. 접힌 막대만으로는 작업 중인 임시 실행이 지나치기 쉬워서입니다.
 //!
 //! `working` 구간에는 그동안 쓴 도구 이름을 **나온 순서대로 중복 없이**
 //! [`TOOLS_SHOWN`]개까지 싣습니다. 넘치면 마지막에 `"+N"`을 더합니다. 도구
@@ -75,12 +79,9 @@ pub struct Timeline {
     pub to: Timestamp,
     /// 기록 시작 시각입니다. 남아 있는 전이 가운데 가장 이른 시각입니다.
     pub recorded_since: Option<Timestamp>,
-    /// 기기 → 프로젝트 → 첫 구간 시작 순입니다.
+    /// 최근 `working` 구간이 있는 줄 먼저, 그다음 기기 → 프로젝트 → 첫 구간 시작
+    /// 순입니다(2026-12-14 설계 §3).
     pub lanes: Vec<Lane>,
-    /// 부모가 없거나 부모 줄이 이 타임라인에 없는 임시 실행들입니다(M9 3단계).
-    /// `headless=all`이거나 그런 세션이 없으면 비어 있고 응답 JSON에 없습니다.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub background: Vec<Lane>,
 }
 
 /// 줄에 그리는 메시지의 종류입니다. 어느 이벤트에서 왔는지도 정합니다.
@@ -400,40 +401,64 @@ pub fn timeline(input: TimelineInput) -> Timeline {
         });
     }
     lanes.sort_by(|a, b| {
-        a.host
-            .cmp(&b.host)
-            .then_with(|| a.project.is_none().cmp(&b.project.is_none()))
-            .then_with(|| a.project.cmp(&b.project))
+        // 최근 `working` 구간이 있는 줄이 먼저 옵니다(2026-12-14 설계 §3). 실제
+        // 작업이 화면 위로 오게 하기 위해서입니다. 없는 줄은 맨 뒤입니다.
+        working_key(b)
+            .cmp(&working_key(a))
             .then_with(|| {
-                a.segments
-                    .first()
-                    .zip(b.segments.first())
-                    .map_or(std::cmp::Ordering::Equal, |(x, y)| x.from.cmp(&y.from))
+                a.host
+                    .cmp(&b.host)
+                    .then_with(|| a.project.is_none().cmp(&b.project.is_none()))
+                    .then_with(|| a.project.cmp(&b.project))
+                    .then_with(|| {
+                        a.segments
+                            .first()
+                            .zip(b.segments.first())
+                            .map_or(std::cmp::Ordering::Equal, |(x, y)| {
+                                x.from.cmp(&y.from)
+                            })
+                    })
+                    .then_with(|| a.session_id.cmp(&b.session_id))
             })
-            .then_with(|| a.session_id.cmp(&b.session_id))
     });
-    let (lanes, background) = fold_lanes(lanes, &all_parents, input.headless_all);
+    let lanes = fold_lanes(lanes, &all_parents, input.headless_all);
     Timeline {
         from: input.from,
         to: input.to,
         recorded_since: input.recorded_since,
         lanes,
-        background,
     }
 }
 
-/// 타임라인의 줄에서 임시 실행을 접습니다(M9 3단계).
+/// 줄의 정렬 열쇠입니다: 가장 최근 `working` 구간의 (끝, 시작) 시각(초). `working`
+/// 구간이 없으면 `None`입니다(맨 뒤).
+///
+/// 지금 작업 중인 줄들은 끝이 모두 창의 끝이므로, 더 최근에 작업을 **시작한** 줄이
+/// 위로 옵니다.
+fn working_key(lane: &Lane) -> Option<(i64, i64)> {
+    lane.segments
+        .iter()
+        .filter(|segment| segment.state == DisplayState::Working)
+        .map(|segment| (segment.to.unix_timestamp(), segment.from.unix_timestamp()))
+        .max()
+}
+
+/// 타임라인의 줄에서 임시 실행을 접습니다(M9 3단계, 2026-12-14 설계 §3).
 ///
 /// - `headless_all`이 참이면 아무것도 접지 않습니다.
-/// - 거짓이면 대화형 세션만 자기 줄을 갖고, 임시 실행은 같은 기기에서 가장 가까운
-///   보이는 대화형 조상의 `children`으로 접힙니다. 조상이 없으면 `background`로 모읍니다.
+/// - 거짓이면 임시 실행 가운데 같은 기기에서 가장 가까운 보이는 대화형 조상이 있는
+///   것만 그 조상의 `children`으로 접힙니다. 조상이 없는 것은 제 줄을 갖습니다.
+///   접힌 갈래만으로는 작업 중인 임시 실행이 지나치기 쉽기 때문입니다.
+///
+/// 줄의 차례는 들어온 그대로입니다(정렬은 [`timeline`]이 이미 했습니다). 조상에
+/// 접히는 것만 빼고 모두 제 자리에 있으므로 최근 작업 순서가 그대로 보입니다.
 fn fold_lanes(
     lanes: Vec<Lane>,
     all_parents: &HashMap<String, (String, Option<String>)>,
     headless_all: bool,
-) -> (Vec<Lane>, Vec<Lane>) {
+) -> Vec<Lane> {
     if headless_all {
-        return (lanes, Vec::new());
+        return lanes;
     }
     let interactive_by_id: HashMap<String, String> = lanes
         .iter()
@@ -441,13 +466,12 @@ fn fold_lanes(
         .map(|lane| (lane.session_id.clone(), lane.host.clone()))
         .collect();
 
-    let mut interactive: Vec<Lane> = Vec::new();
+    let mut entries: Vec<Lane> = Vec::new();
     let mut children_by_parent: HashMap<String, Vec<Lane>> = HashMap::new();
-    let mut background: Vec<Lane> = Vec::new();
 
     for lane in lanes {
         if !lane.kind.is_headless() {
-            interactive.push(lane);
+            entries.push(lane);
             continue;
         }
         let mut ancestor: Option<String> = None;
@@ -470,20 +494,21 @@ fn fold_lanes(
                 .filter(|(host, _)| host == &lane.host)
                 .and_then(|(_, next)| next.as_deref());
         }
-        if let Some(parent_id) = ancestor {
-            children_by_parent.entry(parent_id).or_default().push(lane);
-        } else {
-            background.push(lane);
+        match ancestor {
+            Some(parent_id) => children_by_parent.entry(parent_id).or_default().push(lane),
+            // 보이는 대화형 조상이 없는 임시 실행은 백그라운드 묶음이 아니라 제 줄로
+            // 둡니다.
+            None => entries.push(lane),
         }
     }
 
-    for parent in &mut interactive {
-        if let Some(kids) = children_by_parent.remove(&parent.session_id) {
-            parent.children = kids;
+    for entry in &mut entries {
+        if let Some(kids) = children_by_parent.remove(&entry.session_id) {
+            entry.children = kids;
         }
     }
 
-    (interactive, background)
+    entries
 }
 
 /// 창 `(from, to]` 안의 메시지 가운데 최근 [`MESSAGES_MAX`]개와, 앞의 것을 덜어냈는지
@@ -885,9 +910,9 @@ mod tests {
             .iter()
             .map(|lane| lane.segments[0].state.as_str())
             .collect();
-        // 줄은 기기 → 프로젝트 → 첫 구간 시작 → 세션 id 순이라 상태로 정렬하지
-        // 않습니다(`a`·`e`·`s`·`w`).
-        assert_eq!(states, ["needs_approval", "errored", "starting", "working"]);
+        // 최근 `working` 구간이 있는 줄(`w`)이 먼저이고, 나머지는 기기 → 프로젝트 →
+        // 첫 구간 시작 → 세션 id 순입니다(`a`·`e`·`s`).
+        assert_eq!(states, ["working", "needs_approval", "errored", "starting"]);
         for lane in lanes {
             assert_eq!(lane.segments.len(), 1, "{}", lane.session_id);
         }
@@ -1369,9 +1394,72 @@ mod tests {
     }
 
     #[test]
-    fn lanes_are_sorted_by_host_then_project_then_first_segment() {
+    fn lanes_with_a_more_recent_working_segment_come_first() {
+        // 두 기기 모두 열흘 전부터 연결돼 있어야 상태가 `unknown`으로 덮이지 않습니다.
+        let beats = vec![
+            beat(-10 * DAY, true),
+            HostChange {
+                host_id: 2,
+                at: at(T0 - 10 * DAY),
+                online: true,
+            },
+        ];
         let on = |host: &str, host_id: i64, project: Option<&str>, start: i64, name: &str| {
             let mut session = history(name, vec![change(start, SessionState::Working)]);
+            session.host = host.to_owned();
+            session.host_id = host_id;
+            session.project = project.map(str::to_owned);
+            session
+        };
+        let sessions = vec![
+            on("mac-b", 1, Some("~/working/b/b"), 50, "late-b"),
+            on("mac-b", 1, Some("~/working/a/a"), 60, "late-a"),
+            on("mac-b", 1, Some("~/working/a/a"), 40, "early-a"),
+            on("mac-c", 2, None, 0, "bare"),
+            on("mac-c", 2, Some("~/working/z/z"), 70, "z"),
+        ];
+        let names: Vec<String> = timeline(TimelineInput {
+            hosts: beats.clone(),
+            ..input(0, 100, sessions)
+        })
+        .lanes
+        .into_iter()
+        .map(|lane| lane.name.expect("named"))
+        .collect();
+        // 모두 창의 끝까지 작업 중이므로 더 최근에 작업을 시작한 줄이 위로 옵니다.
+        assert_eq!(names, ["z", "late-a", "late-b", "early-a", "bare"]);
+
+        // 창 안에서 작업이 끝난 줄은 그 마지막 작업이 최근일수록 위로 옵니다. 작업
+        // 구간이 하나도 없는 줄(`never`)은 맨 뒤입니다.
+        let worked = |name: &str, from: i64, to: i64| {
+            history(
+                name,
+                vec![
+                    change(from, SessionState::Working),
+                    change(to, SessionState::WaitingInput),
+                ],
+            )
+        };
+        let sessions = vec![
+            worked("old", 0, 10),
+            worked("recent", 60, 90),
+            history("never", vec![change(0, SessionState::WaitingInput)]),
+            worked("middle", 20, 50),
+        ];
+        let names: Vec<String> = timeline(input(0, 100, sessions))
+            .lanes
+            .into_iter()
+            .map(|lane| lane.name.expect("named"))
+            .collect();
+        assert_eq!(names, ["recent", "middle", "old", "never"]);
+    }
+
+    #[test]
+    fn lanes_without_working_segments_keep_the_host_project_order() {
+        // `working` 구간이 하나도 없으면 기기 → 프로젝트 → 첫 구간 시작 → 세션 id
+        // 순서가 그대로 줄의 순서입니다.
+        let on = |host: &str, host_id: i64, project: Option<&str>, start: i64, name: &str| {
+            let mut session = history(name, vec![change(start, SessionState::WaitingInput)]);
             session.host = host.to_owned();
             session.host_id = host_id;
             session.project = project.map(str::to_owned);
@@ -1826,38 +1914,42 @@ mod tests {
             mk_child("bg2", 55, None, None),
         ];
 
-        // 기본 접기: 부모 1줄(children 4개) + background 2개.
+        // 기본 접기: 조상 없는 임시 실행 제 줄 2개 + 부모 1줄(children 4개). 줄은
+        // 최근 작업 순서대로 bg2(55초부터 작업 중) → parent(0초부터 작업 중) →
+        // bg1(45초에 끝남)입니다.
         let folded = timeline(input(0, 100, sessions.clone()));
-        assert_eq!(folded.lanes.len(), 1);
-        assert_eq!(folded.lanes[0].session_id, "parent-0123-4567");
-        let child_ids: Vec<&str> = folded.lanes[0]
+        assert_eq!(folded.lanes.len(), 3);
+        let ids: Vec<&str> = folded
+            .lanes
+            .iter()
+            .map(|lane| lane.session_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["bg2-0123-4567", "parent-0123-4567", "bg1-0123-4567"]
+        );
+        let child_ids: Vec<&str> = folded.lanes[1]
             .children
             .iter()
             .map(|c| c.session_id.as_str())
             .collect();
+        // 접힌 자식도 정렬된 차례를 그대로 이어받습니다(최근 작업 순서).
         assert_eq!(
             child_ids,
             [
-                "c1-0123-4567",
-                "c2-0123-4567",
-                "c3-0123-4567",
                 "g1-0123-4567",
+                "c1-0123-4567",
+                "c3-0123-4567",
+                "c2-0123-4567",
             ]
         );
-        let bg_ids: Vec<&str> = folded
-            .background
-            .iter()
-            .map(|b| b.session_id.as_str())
-            .collect();
-        assert_eq!(bg_ids, ["bg1-0123-4567", "bg2-0123-4567"]);
 
-        // `headless_all = true`: 7줄 모두 평평하게, children·background 비어 있음.
+        // `headless_all = true`: 7줄 모두 평평하게, children 없음.
         let flat = timeline(TimelineInput {
             headless_all: true,
             ..input(0, 100, sessions)
         });
         assert_eq!(flat.lanes.len(), 7);
-        assert!(flat.background.is_empty());
         assert!(flat.lanes.iter().all(|l| l.children.is_empty()));
     }
 }

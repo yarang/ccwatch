@@ -24,8 +24,9 @@
 //!
 //! # 줄과 막대
 //!
-//! 줄은 [`Timeline::lanes`]의 차례(기기 → 프로젝트 → 첫 구간 시작)대로이고 기기가
-//! 바뀌는 곳에 구분선이 있습니다. [`MAX_ROWS`]줄이 넘으면 그만큼만 그리고
+//! 줄은 [`Timeline::lanes`]의 차례(최근 `working` 구간이 있는 줄 먼저, 그다음 기기 →
+//! 프로젝트 → 첫 구간 시작, 2026-12-14 설계 §3)대로이고 기기가 바뀌는 곳에 구분선이
+//! 있습니다. [`MAX_ROWS`]줄이 넘으면 그만큼만 그리고
 //! "N개 더 — 필터를 좁히세요"를 적습니다. 막대는 상태 색이고 `working` 막대는 너비가
 //! 되면 안에 도구 이름을 적습니다. 막대마다 `<title>`에 상태·시작·끝·지속·도구
 //! 전부가 있습니다. 줄은 세부 화면(`#/s/<id>`)으로 가는 링크입니다.
@@ -126,14 +127,12 @@ const BAR: i64 = 16;
 const BAR_TOP: i64 = (ROW - BAR) / 2;
 /// 줄의 윗면에서 글 기준선까지의 거리입니다(글이 막대의 가운데에 옵니다).
 const ROW_TEXT: i64 = BAR_TOP + 13;
-/// 접힌 하위 실행 갈래(부모 줄 아래·백그라운드 실행 줄)의 막대 높이와 층 간격입니다(M9 3단계).
+/// 접힌 하위 실행 갈래(부모 줄 아래)의 막대 높이와 층 간격입니다(M9 3단계).
 const CHILD_BAR: i64 = 5;
 const CHILD_STEP: i64 = 8;
 const CHILD_GAP: i64 = 4;
 const CHILD_BOTTOM: i64 = 4;
 const CHILD_LEVELS_MAX: usize = 6;
-/// 백그라운드 실행 줄의 설명에 적는 세션 제목의 상한입니다.
-const BG_TITLES_SHOWN: usize = 10;
 /// 줄 아래의 한 줄("지금" 글자와 "N개 더")의 높이입니다.
 const TAIL: i64 = 22;
 /// 줄과 범례 사이입니다.
@@ -249,7 +248,7 @@ fn units(count: usize) -> i64 {
 /// 구간이 하나도 없으면 안내와 기간만 적은 SVG입니다([`EMPTY_TEXT`]). 길이가 0인
 /// 기간도 구간이 있을 수 없으므로 같습니다.
 pub fn render(timeline: &Timeline, now: Timestamp) -> String {
-    if timeline.lanes.is_empty() && timeline.background.is_empty() {
+    if timeline.lanes.is_empty() {
         return render_empty(timeline);
     }
     let Some(span) = Span::new(timeline.from, timeline.to) else {
@@ -268,9 +267,7 @@ pub fn render(timeline: &Timeline, now: Timestamp) -> String {
         row_heights.push(h);
         cursor += h;
     }
-    let bg_top = cursor;
-    let bg_height = background_row_height(&timeline.background, &span);
-    let rows_bottom = bg_top + bg_height;
+    let rows_bottom = cursor;
     // 줄 아래에는 "지금" 글자와 "N개 더"가 한 줄을 씁니다. 둘 다 없으면 줄이 없습니다.
     let tail = if live || more > 0 { TAIL } else { 0 };
     let height = rows_bottom
@@ -301,16 +298,6 @@ pub fn render(timeline: &Timeline, now: Timestamp) -> String {
     write_axis(&mut out, timeline, &span, axis_y, rows_bottom);
     for (index, lane) in timeline.lanes[..shown].iter().enumerate() {
         write_lane(&mut out, lane, &span, row_tops[index], index, timeline);
-    }
-    if !timeline.background.is_empty() {
-        write_background_row(
-            &mut out,
-            &timeline.background,
-            &span,
-            bg_top,
-            bg_height,
-            shown > 0,
-        );
     }
     if live {
         put!(
@@ -386,16 +373,6 @@ fn lane_height(lane: &Lane, span: &Span) -> i64 {
         ROW
     } else {
         ROW + CHILD_GAP + units(tiers) * CHILD_STEP + CHILD_BOTTOM
-    }
-}
-
-/// 맨 아래 "백그라운드 실행" 줄의 세로 높이입니다. 없으면 0입니다.
-fn background_row_height(background: &[Lane], span: &Span) -> i64 {
-    let (_, tiers) = pack_child_lanes(background, span);
-    if tiers == 0 {
-        0
-    } else {
-        ROW.max(12 + units(tiers) * CHILD_STEP + 10)
     }
 }
 
@@ -615,60 +592,7 @@ fn write_child_branches(out: &mut String, children: &[Lane], span: &Span, row_to
     out.push_str("</g>");
 }
 
-/// 맨 아래 "백그라운드 실행" 줄입니다(M9 3단계).
-fn write_background_row(
-    out: &mut String,
-    background: &[Lane],
-    span: &Span,
-    row_top: i64,
-    row_height: i64,
-    separator: bool,
-) {
-    let (placed, tiers) = pack_child_lanes(background, span);
-    if tiers == 0 {
-        return;
-    }
-    if separator {
-        put!(
-            out,
-            "<line class=\"ct-sep\" x1=\"{}\" y1=\"{row_top}\" x2=\"{TRACK_RIGHT}\" y2=\"{row_top}\"/>",
-            MARGIN + PAD
-        );
-    }
-    out.push_str("<g class=\"ct-bg-row\">");
-    let mut tip = format!("백그라운드 실행 {}개", background.len());
-    let shown = background.len().min(BG_TITLES_SHOWN);
-    for lane in &background[..shown] {
-        tip.push('\n');
-        tip.push_str(lane.host.trim());
-        tip.push_str(" · ");
-        tip.push_str(lane.title.trim());
-    }
-    let rest = background.len() - shown;
-    if rest > 0 {
-        put!(tip, "\n…외 {rest}개");
-    }
-    let raw_label = format!("백그라운드 실행 ({}개)", background.len());
-    let label = fit(&raw_label, LABEL - LABEL_GAP, LABEL_FONT);
-    text(
-        out,
-        "ct-bg-label",
-        MARGIN + PAD,
-        row_top + ROW_TEXT,
-        None,
-        &label,
-        Some(&tip),
-    );
-    let bars_height = units(tiers) * CHILD_STEP - (CHILD_STEP - CHILD_BAR);
-    let start_y = row_top + (row_height - bars_height) / 2;
-    for (level, child) in placed {
-        let bar_y = start_y + units(level) * CHILD_STEP;
-        write_child_lane(out, child, span, bar_y, None);
-    }
-    out.push_str("</g>");
-}
-
-/// 접힌 하위 실행 또는 백그라운드 실행 한 개의 얇은 막대(들)입니다.
+/// 접힌 하위 실행 한 개의 얇은 막대(들)입니다.
 fn write_child_lane(
     out: &mut String,
     child: &Lane,
@@ -1248,7 +1172,6 @@ mod tests {
             to: at(T0 + to),
             recorded_since: None,
             lanes,
-            background: Vec::new(),
         }
     }
 
@@ -1506,8 +1429,13 @@ mod tests {
             vec![seg(2 * HOUR, 3 * HOUR, DisplayState::Working, &[])],
         );
         bg2.kind = SessionKind::Headless;
-        let mut timeline = model(6 * HOUR, vec![mac_c, mac_b, untitled, hostile, bare]);
-        timeline.background = vec![bg1, bg2];
+        // 조상 없는 임시 실행(bg1·bg2)도 제 줄을 갖고(2026-12-14 설계 §3), 줄은 최근
+        // `working` 구간이 끝난 순서입니다: mac-b(3시간 반) → bg2(3시간) → untitled(2시간)
+        // → bg1(45분) → mac-c(40분) → 작업 없는 hostile·bare.
+        let mut timeline = model(
+            6 * HOUR,
+            vec![mac_b, bg2, untitled, bg1, mac_c, hostile, bare],
+        );
         timeline.recorded_since = Some(at(T0 + 30 * MINUTE));
         timeline
     }
@@ -1692,9 +1620,9 @@ mod tests {
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"ccwtl\" "));
         assert!(svg.ends_with("</svg>"));
         assert!(svg.contains("<title>ccwatch 타임라인</title><style>"));
-        // 축, 줄 다섯(그중 mac-b 줄에 2층 하위 실행 갈래), 백그라운드 실행 줄 하나,
-        // "지금" 줄, 범례 한 줄, 기간·기록 시작 두 줄입니다.
-        let expected_rows_h = 5 * ROW + (CHILD_GAP + 2 * CHILD_STEP + CHILD_BOTTOM) + ROW;
+        // 축, 줄 일곱(그중 mac-b 줄에 2층 하위 실행 갈래), "지금" 줄, 범례 한 줄,
+        // 기간·기록 시작 두 줄입니다.
+        let expected_rows_h = 7 * ROW + CHILD_GAP + 2 * CHILD_STEP + CHILD_BOTTOM;
         assert_eq!(
             viewbox(&svg),
             (
@@ -1702,16 +1630,18 @@ mod tests {
                 2 * (MARGIN + PAD) + AXIS + expected_rows_h + TAIL + FOOT_GAP + LEGEND + 2 * STAMP
             )
         );
-        assert_eq!(rows(&svg).len(), 5);
+        assert_eq!(rows(&svg).len(), 7);
         assert_eq!(bodies(&svg, "ct-child-label"), ["↳ 하위 실행 2개"]);
-        assert_eq!(bodies(&svg, "ct-bg-label"), ["백그라운드 실행 (2개)"]);
         // 겉면 글은 `기기 · 제목`이고 프로젝트·id8은 없습니다. 제목은 세 곳에서 옵니다.
+        // 줄은 최근 `working` 구간이 끝난 차례입니다(golden_model 참고).
         assert_eq!(
             bodies(&svg, "ct-label"),
             [
-                "mac-c · mac-c에서 돌던 세션",
                 "mac-b · 빌드 <실패> & \"수정\"",
+                "mac-c · play · bg000002",
                 "mac-b · 마지막 프롬프트의 첫 줄입니다",
+                "mac-b · 임시 정리 작업",
+                "mac-c · mac-c에서 돌던 세션",
                 "mac-b · <script>alert('x')</script>",
                 "linux-a · tmp · e0000000",
             ]
@@ -2453,9 +2383,11 @@ mod tests {
         let svg = render(&golden_model(), at(T0 + 6 * HOUR));
         let links = tags(&svg, "a", "ct-link");
         let ids = [
-            "11111111-aaaa-4bbb-8ccc-000000000001",
             "caafa479-2eb5-46ea-a355-7cb7625fe2e2",
+            "bg000002-0000-0000-0000-000000000002",
             "deadbeef-0000-0000-0000-000000000001",
+            "bg000001-0000-0000-0000-000000000001",
+            "11111111-aaaa-4bbb-8ccc-000000000001",
             "b0000000-0000-0000-0000-000000000003",
             "e0000000-0000-0000-0000-000000000005",
         ];
@@ -2467,7 +2399,11 @@ mod tests {
             ids.iter().map(|id| format!("#/s/{id}")).collect::<Vec<_>>()
         );
         // 링크 안에는 이름 글 하나와 그 줄의 막대·표시가 모두 있습니다.
-        for ((link, count), shown) in links.iter().zip([4, 5, 2, 2, 2]).zip([3, 4, 1, 2, 2]) {
+        for ((link, count), shown) in links
+            .iter()
+            .zip([5, 1, 2, 1, 4, 2, 2])
+            .zip([4, 0, 1, 0, 3, 2, 2])
+        {
             assert!(link.inner.starts_with("<title>"), "{}", link.inner);
             assert_eq!(texts(link.inner, "ct-label").len(), 1);
             assert_eq!(rects(link.inner, "ct-bar").len(), count);
@@ -2863,7 +2799,8 @@ mod tests {
     #[test]
     fn folded_children_draw_as_branches_and_do_not_consume_max_rows() {
         // 50개 대화형 줄마다 하위 실행 2개씩(= 총 150 세션) 있어도 접혀 있으므로
-        // `MAX_ROWS`(60)를 넘지 않고 모두 그려집니다.
+        // `MAX_ROWS`(60)를 넘지 않고 모두 그려집니다. 조상 없는 임시 실행 2개는 제 줄로
+        // 늘어나 52줄입니다(2026-12-14 설계 §3).
         let mut lanes = Vec::new();
         for i in 0..50 {
             let pid = format!("p-{i:04}-0000");
@@ -2893,26 +2830,28 @@ mod tests {
             vec![seg(HOUR, 2 * HOUR, DisplayState::Working, &[])],
         );
         bg2.kind = SessionKind::Headless;
-        let mut tl = model(3 * HOUR, lanes);
-        tl.background = vec![bg1, bg2];
+        lanes.push(bg1);
+        lanes.push(bg2);
+        let tl = model(3 * HOUR, lanes);
         let svg = render(&tl, at(T0 + 4 * HOUR));
         assert_well_formed(&svg);
         assert_laid_out(&svg);
-        assert_eq!(rows(&svg).len(), 50);
+        assert_eq!(rows(&svg).len(), 52);
         assert!(
             bodies(&svg, "ct-more").is_empty(),
             "folded children do not consume MAX_ROWS"
         );
-        assert_eq!(tags(&svg, "a", "ct-child-link").len(), 102);
-        assert_eq!(bodies(&svg, "ct-bg-label"), ["백그라운드 실행 (2개)"]);
+        assert_eq!(tags(&svg, "a", "ct-child-link").len(), 100);
 
-        // 백그라운드 실행만 있고 일반 줄이 비어 있어도 빈 안내 대신 백그라운드 줄을 그립니다.
-        let mut bg_only = model(3 * HOUR, Vec::new());
-        bg_only.background = tl.background;
+        // 조상 없는 임시 실행만 있어도 빈 안내 대신 제 줄을 그립니다.
+        let bg_only = model(
+            3 * HOUR,
+            tl.lanes[50..].to_vec(),
+        );
         let bg_svg = render(&bg_only, at(T0 + 4 * HOUR));
         assert_well_formed(&bg_svg);
         assert_laid_out(&bg_svg);
         assert!(!bg_svg.contains(EMPTY_TEXT));
-        assert_eq!(bodies(&bg_svg, "ct-bg-label"), ["백그라운드 실행 (2개)"]);
+        assert_eq!(rows(&bg_svg).len(), 2);
     }
 }
