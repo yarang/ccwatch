@@ -22,6 +22,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 /// 번호가 붙은마이그레이션입니다. `MIGRATIONS[n-1]`은 `n`번 스키마를 만듭니다.
 ///
 /// 새 스키마 변경은 **목록 끝에** 붙입니다. 한 번 배포된 항목은 고치지 않습니다.
+/// 번호는 1부터 끝까지 빈칸 없이 이어져야 합니다. 운영 데이터베이스에 이미 기록된
+/// 번호와 겹쳐 못 쓰게 된 자리는 비워 두고 다음 번호로 넘어갑니다(9번 참조).
 const MIGRATIONS: &[&str] = &[
     // 1: M1 초기 스키마 (설계 §5.3).
     "
@@ -274,13 +276,25 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX session_links_receiver ON session_links(receiver_session, ts);
     CREATE INDEX session_links_sender ON session_links(sender_session, ts);
     ",
-    // 9: 유령 세션 숨김 표 `session_hides` (docs/ghost-cleanup-state-colors-design-2026-12-14.md §1).
+    // 9: 예약된 자리입니다. 아무것도 하지 않습니다.
+    //
+    // 운영 데이터베이스에는 9번이 이미 적용된 것으로 기록되어 있습니다(앞선 배포의
+    // 다른 9번과 겹쳤습니다). 그래서 `session_hides` 를 9번으로 내보낸 빌드는 이
+    // 마이그레이션을 "이미 적용됨"으로 건너뛰어 표를 만들지 못했고, 운영에서는 표를
+    // 손으로 만들어 복구했습니다. 숨김 표는 아래 10번으로 옮겼고, 이 자리는 번호가
+    // 빈칸 없이 이어지도록 비워 둡니다.
+    "",
+    // 10: 유령 세션 숨김 표 `session_hides` (docs/ghost-cleanup-state-colors-design-2026-12-14.md §1).
     //
     // 숨김은 되돌릴 수 있는 표시일 뿐 데이터를 지우거나 옮기지 않습니다(보관·삭제는
     // 이후 단계). 사유 코드로 왜 숨겼는지 추적합니다. `ccwatch hub prune`이 쓰고,
     // 읽기(목록·타임라인)가 `show=ghosts`일 때만 숨긴 행을 돌려줍니다.
+    //
+    // `IF NOT EXISTS`: 운영 데이터베이스에는 복구하면서 손으로 만든 표가 이미
+    // 있습니다. 이 마이그레이션은 그 위에서도, 9번 창에 새로 만든 데이터베이스에서도
+    // 멱등입니다(표가 있으면 만들지 않고 버전만 기록합니다).
     "
-    CREATE TABLE session_hides (
+    CREATE TABLE IF NOT EXISTS session_hides (
         session_id TEXT PRIMARY KEY,
         reason     TEXT NOT NULL CHECK (reason IN
                      ('stale_dead', 'never_worked', 'pid_missing', 'tmp_path')),
@@ -1403,8 +1417,8 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            9,
-            "M1, M2, M3, M4, M5-2, M6, M8, M9 and ghosts"
+            10,
+            "M1, M2, M3, M4, M5-2, M6, M8, M9, a reserved 9th slot and ghosts"
         );
 
         // 앞선 두 표의 행은 그대로입니다.
@@ -1719,5 +1733,117 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM session_links", [], |row| row.get(0))
             .expect("count");
         assert_eq!(count, 1);
+    }
+
+    /// 운영 사고를 재현한 데이터베이스입니다. `schema_version`에는 앞선 배포의 다른
+    /// 9번이 이미 기록되어 있고, `recovered`이면 사고 복구로 손으로 만든
+    /// `session_hides` 표가 행 하나와 함께 있습니다.
+    fn open_v9_recovered(path: &Path, recovered: bool) -> Connection {
+        let mut conn = Connection::open(path).expect("open");
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .expect("pragma");
+        let tx = conn.transaction().expect("tx");
+        tx.execute_batch(
+            "CREATE TABLE schema_version (
+                version    INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .expect("the version table");
+        for (index, sql) in MIGRATIONS.iter().take(8).enumerate() {
+            tx.execute_batch(sql).expect("a migration");
+            let version = i64::try_from(index).expect("small") + 1;
+            tx.execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (?1, '2026-12-13T00:00:00.000Z')",
+                [version],
+            )
+            .expect("a version row");
+        }
+        // 앞선 배포의 9번입니다. 무엇을 했는지는 이 자리에서 중요하지 않고, 번호가
+        // 이미 기록되어 있다는 점만 재현합니다.
+        tx.execute(
+            "INSERT INTO schema_version (version, applied_at) VALUES (9, '2026-12-13T00:00:00.000Z')",
+            [],
+        )
+        .expect("the foreign version 9");
+        if recovered {
+            // 운영에서 복구하며 손으로 만든 표입니다. 이미 숨긴 유령이 하나 있습니다.
+            tx.execute_batch(
+                "CREATE TABLE session_hides (
+                    session_id TEXT PRIMARY KEY,
+                    reason     TEXT NOT NULL CHECK (reason IN
+                                 ('stale_dead', 'never_worked', 'pid_missing', 'tmp_path')),
+                    hidden_at  TEXT NOT NULL
+                );
+                INSERT INTO session_hides (session_id, reason, hidden_at)
+                VALUES ('ghost-1', 'stale_dead', '2026-12-14T00:00:00.000Z');",
+            )
+            .expect("the manually recovered table");
+        }
+        tx.commit().expect("commit");
+        conn
+    }
+
+    #[test]
+    fn a_recovered_v9_database_applies_the_renumbered_hide_migration() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("hub.db");
+        drop(open_v9_recovered(&path, true));
+
+        let conn = open(&path).expect("upgrade over the recovered database");
+        assert_eq!(versions(&conn), (1..=10).collect::<Vec<i64>>());
+        // 손으로 만든 표와 그 행은 그대로입니다. 10번은 표가 이미 있으면 만들지
+        // 않고 버전만 기록합니다.
+        let (reason, hidden_at): (String, String) = conn
+            .query_row(
+                "SELECT reason, hidden_at FROM session_hides WHERE session_id = 'ghost-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("the manual row survived");
+        assert_eq!(reason, "stale_dead");
+        assert_eq!(hidden_at, "2026-12-14T00:00:00.000Z");
+        assert!(
+            conn.execute(
+                "INSERT INTO session_hides (session_id, reason, hidden_at)
+                 VALUES ('ghost-2', 'never_worked', 't')",
+                [],
+            )
+            .is_ok(),
+            "the recovered table still accepts rows"
+        );
+
+        // 다시 열어도 멱등입니다.
+        drop(conn);
+        let again = open(&path).expect("open twice");
+        let applied: i64 = again
+            .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(applied, 10);
+        let hides: i64 = again
+            .query_row("SELECT COUNT(*) FROM session_hides", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(hides, 2);
+    }
+
+    #[test]
+    fn a_v9_database_without_the_hide_table_gets_it_created() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("hub.db");
+        let old = open_v9_recovered(&path, false);
+        // 손으로 복구하지 못한 환경입니다. 표가 없는 채로 9번까지만 기록되어 있습니다.
+        assert!(!tables(&old).contains(&"session_hides".to_owned()));
+        drop(old);
+
+        let conn = open(&path).expect("upgrade");
+        assert_eq!(versions(&conn), (1..=10).collect::<Vec<i64>>());
+        assert_eq!(
+            columns(&conn, "session_hides"),
+            ["session_id", "reason", "hidden_at"]
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM session_hides", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(rows, 0, "the new table starts empty");
     }
 }
