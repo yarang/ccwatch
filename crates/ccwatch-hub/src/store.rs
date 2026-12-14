@@ -122,6 +122,106 @@ pub const MISSING_BEATS_FOR_DEAD: i64 = 2;
 /// 알림 기록의 보관 기간입니다(M2 §5: 90일).
 pub const NOTIFICATIONS_KEEP: Duration = Duration::days(90);
 
+/// 기기의 세분화된 연결 상태(`presence`)에서 `online`으로 보는 하트비트 경과 상한입니다(M11 1단계: 2분).
+pub const PRESENCE_ONLINE_WINDOW: Duration = Duration::minutes(2);
+
+/// 기기의 세분화된 연결 상태(`presence`)에서 `stale`로 보는 하트비트 경과 상한입니다(M11 1단계: 1시간).
+/// 이 시간을 넘으면 `offline`입니다.
+pub const PRESENCE_STALE_WINDOW: Duration = Duration::hours(1);
+
+/// `GET /api/v1/hosts`의 `sessions_24h`가 세는 기간입니다(M11 1단계: 24시간).
+pub const SESSIONS_24H_WINDOW: Duration = Duration::hours(24);
+
+/// 기기의 세분화된 연결 상태입니다(`GET /api/v1/hosts`의 `presence`, M11 1단계).
+///
+/// 기존 `status`(`online`·`offline`)는 감시 작업자(90초)·알림·원격 조작 허용·세션
+/// `unknown` 판정과 묶여 있으므로 그대로 두고, 화면과 필터가 쓸 4단계 상태를 따로 둡니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostPresence {
+    /// 마지막 하트비트가 2분 안입니다.
+    Online,
+    /// 마지막 하트비트가 2분 초과~1시간 안입니다.
+    Stale,
+    /// 마지막 하트비트가 1시간을 넘었습니다.
+    Offline,
+    /// 등록만 되고 아직 하트비트를 받은 적이 없습니다.
+    Never,
+}
+
+impl HostPresence {
+    /// API·필터에서 쓰는 이름입니다.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Stale => "stale",
+            Self::Offline => "offline",
+            Self::Never => "never",
+        }
+    }
+
+    /// 이름을 상태로 되읽습니다. 모르는 이름은 `None`입니다.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "online" => Some(Self::Online),
+            "stale" => Some(Self::Stale),
+            "offline" => Some(Self::Offline),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+
+    /// 마지막 하트비트 시각과 현재 시각으로 세분화된 상태를 계산합니다.
+    pub fn derive(last_heartbeat_at: Option<Timestamp>, now: Timestamp) -> Self {
+        let Some(beat) = last_heartbeat_at else {
+            return Self::Never;
+        };
+        let elapsed = now.as_offset_datetime() - beat.as_offset_datetime();
+        if elapsed <= PRESENCE_ONLINE_WINDOW {
+            Self::Online
+        } else if elapsed <= PRESENCE_STALE_WINDOW {
+            Self::Stale
+        } else {
+            Self::Offline
+        }
+    }
+}
+
+/// `GET /api/v1/hosts`의 걸러내기 조건입니다(M11 1단계).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostFilter {
+    /// `group`과 글자까지 같은 기기만 남깁니다.
+    pub group: Option<String>,
+    /// `presence`(`online`·`stale`·`offline`·`never`)가 같은 기기만 남깁니다.
+    pub presence: Option<HostPresence>,
+    /// 기존 `status`(`Some(true)` = `online`, `Some(false)` = `offline`)가 같은 기기만 남깁니다.
+    pub status: Option<bool>,
+    /// `arch`와 글자까지 같은 기기만 남깁니다.
+    pub arch: Option<String>,
+    /// 참이면 `outdated == Some(true)`인 기기만 남깁니다.
+    pub outdated_only: bool,
+    /// `name`·`display_name`·`note` 중 하나에 대소문자 구분 없이 포함된 기기만 남깁니다.
+    pub q: Option<String>,
+}
+
+/// `hub.toml`의 `[[hosts]]` 항목에서 API 응답에 싣는 메타데이터입니다(토큰 해시 제외).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HostMeta {
+    group: Option<String>,
+    display_name: Option<String>,
+    note: Option<String>,
+}
+
+/// 에이전트 버전이 허브 버전과 다른지(`outdated`) 판정합니다(M11 1단계).
+///
+/// 두 버전이 모두 알려져 있고(비어 있지 않고) 다르면 `Some(true)`, 같으면 `Some(false)`,
+/// 어느 한쪽이라도 모르면 `None`입니다.
+pub fn is_outdated(agent_version: Option<&str>, hub_version: &str) -> Option<bool> {
+    let hub = non_empty(Some(hub_version))?;
+    let agent = non_empty(agent_version)?;
+    Some(agent != hub)
+}
+
 /// 세션을 처음 알게 된 경로입니다(`sessions.origin`).
 ///
 /// 이벤트로 알게 된 세션은 `events`, 하트비트의 프로세스 목록으로 먼저 알게 된 세션은
@@ -377,8 +477,8 @@ const SELECT_LIVE_SESSIONS: &str =
 macro_rules! select_hosts {
     ($tail:literal) => {
         concat!(
-            "SELECT host_id, name, display_name, os, agent_version, capabilities_json, ",
-            "last_heartbeat_at, status FROM hosts ",
+            "SELECT host_id, name, display_name, os, arch, agent_version, capabilities_json, ",
+            "last_heartbeat_at, status, first_seen_at FROM hosts ",
             $tail
         )
     };
@@ -391,17 +491,19 @@ const SELECT_STALE_HOSTS: &str = select_hosts!(
 );
 
 const UPSERT_HEARTBEAT: &str = "INSERT INTO hosts
-    (host_id, name, display_name, os, agent_version, capabilities_json, last_heartbeat_at,
-     status, heartbeat_processes_json)
-    VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, 'online', ?7)
+    (host_id, name, display_name, os, arch, agent_version, capabilities_json, last_heartbeat_at,
+     status, heartbeat_processes_json, first_seen_at)
+    VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, 'online', ?8, ?7)
     ON CONFLICT(host_id) DO UPDATE SET
-    display_name = excluded.display_name,
+    display_name = COALESCE(hosts.display_name, excluded.display_name),
     os = excluded.os,
+    arch = excluded.arch,
     agent_version = excluded.agent_version,
     capabilities_json = excluded.capabilities_json,
     last_heartbeat_at = excluded.last_heartbeat_at,
     status = 'online',
-    heartbeat_processes_json = excluded.heartbeat_processes_json";
+    heartbeat_processes_json = excluded.heartbeat_processes_json,
+    first_seen_at = COALESCE(hosts.first_seen_at, excluded.first_seen_at)";
 
 /// 보관 기간 적용 결과입니다.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -454,6 +556,11 @@ pub struct Store {
     /// 토큰 사용량의 제공자를 정하는 규칙표입니다(M8 2단계). 열 때는 기본 규칙만
     /// 있고 [`Store::with_usage_providers`]로 운영자의 규칙을 넣습니다.
     usage_providers: Arc<Providers>,
+    /// `hub.toml`의 `[[hosts]]` 메타데이터입니다(M11 1단계). `None`이면 아직 설정 목록이
+    /// 주어지지 않은 상태이고, `Some`이면 그 목록에 든 기기만 `configured: true`입니다.
+    configured_hosts: Option<HashMap<String, HostMeta>>,
+    /// 버전 비교(`outdated`)와 `/api/v1/hosts` 응답에 쓰는 허브 버전 문자열입니다.
+    hub_version: String,
 }
 
 impl Store {
@@ -475,6 +582,8 @@ impl Store {
             alerts,
             foreign_claims: Mutex::new(HashSet::new()),
             usage_providers: Arc::new(Providers::default()),
+            configured_hosts: None,
+            hub_version: crate::server::HUB_VERSION.to_owned(),
         })
     }
 
@@ -485,6 +594,78 @@ impl Store {
     pub fn with_usage_providers(mut self, overrides: Vec<ProviderRule>) -> Self {
         self.usage_providers = Arc::new(Providers::new(overrides));
         self
+    }
+
+    /// `hub.toml`의 기기 메타데이터(`group`·`display_name`·`note`·`configured`)만
+    /// 메모리에 넣습니다(DB에는 쓰지 않습니다).
+    pub fn with_configured_hosts(mut self, hosts: &[HostEntry]) -> Self {
+        let map = hosts
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name.clone(),
+                    HostMeta {
+                        group: entry.group.clone(),
+                        display_name: entry.display_name.clone(),
+                        note: entry.note.clone(),
+                    },
+                )
+            })
+            .collect();
+        self.configured_hosts = Some(map);
+        self
+    }
+
+    /// 아직 `hub.toml` 기기 목록이 설정되지 않았을 때만 메타데이터를 넣습니다
+    /// (`AppState::new`가 테스트용 라우터를 만들 때 씁니다).
+    pub(crate) fn with_configured_hosts_if_unset(self, hosts: &[HostEntry]) -> Self {
+        if self.configured_hosts.is_none() {
+            self.with_configured_hosts(hosts)
+        } else {
+            self
+        }
+    }
+
+    /// 허브 시작 시 `hub.toml`의 모든 기기를 `hosts` 표에 올리고(이미 있는 행의 하트비트·
+    /// 상태·`first_seen_at` 열은 건드리지 않음) 메타데이터도 함께 설정합니다(M11 1단계).
+    ///
+    /// 아직 하트비트를 보낸 적 없는 기기도 `presence: "never"`로 목록에 보이게 하기
+    /// 위해서입니다. `hub.toml`에서 빠진 기기의 행은 지우지 않고 남기며, API에서는
+    /// `configured: false`로 표시됩니다.
+    pub fn sync_configured_hosts(self, hosts: &[HostEntry]) -> Result<Self, HubError> {
+        self.upsert_configured_hosts(hosts)?;
+        Ok(self.with_configured_hosts(hosts))
+    }
+
+    /// `hub.toml`에 등록된 기기들을 `hosts` 표에 한 트랜잭션으로 올립니다.
+    /// 이미 있는 행은 전혀 건드리지 않습니다.
+    pub fn upsert_configured_hosts(&self, hosts: &[HostEntry]) -> Result<(), HubError> {
+        if hosts.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO hosts (name, display_name) VALUES (?1, ?1) ON CONFLICT(name) DO NOTHING",
+            )?;
+            for entry in hosts {
+                stmt.execute([&entry.name])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 버전 비교(`outdated`)와 `/api/v1/hosts` 응답에 쓸 허브 버전을 바꿉니다(테스트용).
+    pub fn with_hub_version(mut self, version: impl Into<String>) -> Self {
+        self.hub_version = version.into();
+        self
+    }
+
+    /// 허브 버전 문자열입니다(`CCWATCH_FULL_VERSION`).
+    pub fn hub_version(&self) -> &str {
+        &self.hub_version
     }
 
     /// 사용량 읽기가 쓰는 제공자 규칙표입니다([`Store::with_usage_providers`]).
@@ -642,6 +823,12 @@ impl Store {
         for session in cache.iter() {
             save_session(&tx, session)?;
         }
+        if inserted > 0 {
+            tx.execute(
+                "UPDATE hosts SET first_seen_at = ?2 WHERE host_id = ?1 AND first_seen_at IS NULL",
+                params![host_id, now.to_string()],
+            )?;
+        }
         // 세션 사이 메시지 링크(M9 1단계): 모든 새 이벤트와 세션 행이 트랜잭션 안에
         // 들어간 뒤 짝짓기를 돌립니다.
         // 1) 받는 쪽 `UserPromptSubmit`은 같은 묶음의 보낸 쪽까지 포함해 즉시 연결합니다.
@@ -783,12 +970,14 @@ impl Store {
             )?;
             stmt.query_row([host_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         };
+        let arch = non_empty(body.arch.as_deref());
         tx.execute(
             UPSERT_HEARTBEAT,
             params![
                 host_id,
                 host.name,
                 body.os,
+                arch,
                 body.agent_version,
                 serde_json::to_string(&body.capabilities)?,
                 now.to_string(),
@@ -912,7 +1101,7 @@ impl Store {
         // 죽었거나 살아난 세션의 부모 행입니다(`children.live`가 바뀌었습니다, M9 2단계).
         messages.extend(parent_messages(&tx, &cache, &HashSet::new(), &rows)?);
         if !was_online {
-            messages.push(SseMessage::host(&host_json(&tx, &rows.host)?));
+            messages.push(SseMessage::host(&self.host_json_row(&tx, &rows.host, now)?));
         }
         tx.commit()?;
         for message in messages {
@@ -1043,7 +1232,7 @@ impl Store {
             // 끊김도 상태 변화와 같은 트랜잭션에 적습니다. 시각은 허브 시각입니다.
             transitions::host(&tx, *host_id, false, now)?;
             let host = load_host(&tx, *host_id)?;
-            messages.push(SseMessage::host(&host_json(&tx, &host)?));
+            messages.push(SseMessage::host(&self.host_json_row(&tx, &host, now)?));
             // 기기 끊김은 허브가 정한 일이므로 늘 알립니다. 에피소드 키는 마지막
             // 하트비트의 시각이라, 같은 끊김이 다시 평가돼도 한 번만 나갑니다.
             let last_beat = host.last_heartbeat_at.map(column).unwrap_or_default();
@@ -1169,9 +1358,42 @@ impl Store {
     }
 
     /// 화면이 읽는 기기 목록입니다. 이름 순서입니다.
-    pub fn hosts_json(&self) -> Result<Vec<Value>, HubError> {
+    pub fn hosts_json(&self, now: Timestamp) -> Result<Vec<Value>, HubError> {
+        self.hosts_json_filtered(now, &HostFilter::default())
+    }
+
+    /// 조건으로 걸러낸 기기 목록입니다(M11 1단계, `GET /api/v1/hosts`). 이름 순서입니다.
+    pub fn hosts_json_filtered(
+        &self,
+        now: Timestamp,
+        filter: &HostFilter,
+    ) -> Result<Vec<Value>, HubError> {
         let conn = self.lock();
-        hosts_rows(&conn)
+        hosts_rows(
+            &conn,
+            now,
+            self.configured_hosts.as_ref(),
+            &self.hub_version,
+            filter,
+        )
+    }
+
+    /// 연결 하나 안에서 기기 한 행의 JSON을 만듭니다(SSE·세션 상세가 씁니다).
+    pub(crate) fn host_json_row(
+        &self,
+        conn: &Connection,
+        host: &Host,
+        now: Timestamp,
+    ) -> rusqlite::Result<Value> {
+        let cutoff = cutoff_24h(now);
+        let counts = host_counts_one(conn, host.host_id, &cutoff)?;
+        Ok(host_json_with_counts(
+            host,
+            counts,
+            now,
+            self.configured_hosts.as_ref(),
+            &self.hub_version,
+        ))
     }
 
     /// 화면이 읽는 세션 목록입니다.
@@ -1210,16 +1432,41 @@ impl Store {
 
 /// 연결 하나 안에서 읽은 기기 행입니다([`Store::hosts_json`]). 세션 목록과 같은
 /// 잠금 안에서 읽어야 하는 곳(시점의 구조, [`map`])이 씁니다.
-fn hosts_rows(conn: &Connection) -> Result<Vec<Value>, HubError> {
+fn hosts_rows(
+    conn: &Connection,
+    now: Timestamp,
+    configured: Option<&HashMap<String, HostMeta>>,
+    hub_version: &str,
+    filter: &HostFilter,
+) -> Result<Vec<Value>, HubError> {
     let mut stmt = conn.prepare(select_hosts!("ORDER BY name"))?;
     let hosts: Vec<Host> = stmt
         .query_map([], host_from_row)?
         .map(|row| row.map_err(HubError::Database))
         .collect::<Result<_, _>>()?;
-    hosts
-        .iter()
-        .map(|host| host_json(conn, host).map_err(HubError::Database))
-        .collect()
+    let cutoff = cutoff_24h(now);
+    let counts_by_host = host_counts_all(conn, &cutoff)?;
+    let mut rows = Vec::with_capacity(hosts.len());
+    for host in &hosts {
+        let meta = configured.and_then(|map| map.get(&host.name));
+        let presence = HostPresence::derive(host.last_heartbeat_at, now);
+        let outdated = is_outdated(host.agent_version.as_deref(), hub_version);
+        if !filter.matches(host, meta, presence, outdated) {
+            continue;
+        }
+        let counts = counts_by_host
+            .get(&host.host_id)
+            .copied()
+            .unwrap_or_default();
+        rows.push(host_json_with_counts(
+            host,
+            counts,
+            now,
+            configured,
+            hub_version,
+        ));
+    }
+    Ok(rows)
 }
 
 /// 연결 하나 안에서 읽은 세션 행입니다([`Store::sessions_json`]). 내용은 그곳에
@@ -2145,38 +2392,42 @@ fn link_lineage(
 }
 
 /// 기기 행을 SQLite가 돌려주는 모양에서 만듭니다.
-struct Host {
+pub(crate) struct Host {
     host_id: i64,
     name: String,
     display_name: Option<String>,
     os: Option<String>,
+    arch: Option<String>,
     agent_version: Option<String>,
     capabilities: Value,
     last_heartbeat_at: Option<Timestamp>,
     online: bool,
+    first_seen_at: Option<Timestamp>,
 }
 
 fn host_from_row(row: &Row<'_>) -> rusqlite::Result<Host> {
-    let capabilities: Option<String> = row.get(5)?;
+    let capabilities: Option<String> = row.get(6)?;
     Ok(Host {
         host_id: row.get(0)?,
         name: row.get(1)?,
         display_name: row.get(2)?,
         os: row.get(3)?,
-        agent_version: row.get(4)?,
+        arch: row.get(4)?,
+        agent_version: row.get(5)?,
         capabilities: capabilities
             .map(|text| serde_json::from_str(&text))
             .transpose()
             .map_err(|source| {
                 rusqlite::Error::FromSqlConversionFailure(
-                    5,
+                    6,
                     rusqlite::types::Type::Text,
                     Box::new(source),
                 )
             })?
             .unwrap_or(Value::Null),
-        last_heartbeat_at: optional_timestamp(row, 6)?,
-        online: row.get::<_, String>(7)? == "online",
+        last_heartbeat_at: optional_timestamp(row, 7)?,
+        online: row.get::<_, String>(8)? == "online",
+        first_seen_at: optional_timestamp(row, 9)?,
     })
 }
 
@@ -2197,24 +2448,152 @@ fn hosts_by_id(conn: &Connection) -> Result<HashMap<i64, Host>, HubError> {
     Ok(hosts)
 }
 
-/// `GET /api/v1/hosts`의 한 행입니다.
-fn host_json(conn: &Connection, host: &Host) -> rusqlite::Result<Value> {
-    let live_sessions: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sessions WHERE host_id = ?1 AND state NOT IN ('ended', 'dead')",
-        [host.host_id],
-        |row| row.get(0),
+/// 기기 하나에 대해 세는 세션 수 둘입니다: 지금 살아 있는 수와 최근 24시간 수.
+#[derive(Debug, Clone, Copy, Default)]
+struct HostCounts {
+    live: i64,
+    sessions_24h: i64,
+}
+
+/// `sessions_24h`의 기준 시각 문자열(`now - 24h`)입니다.
+fn cutoff_24h(now: Timestamp) -> String {
+    column(
+        now.checked_sub(SESSIONS_24H_WINDOW)
+            .unwrap_or(Timestamp::UNIX_EPOCH),
+    )
+}
+
+/// 모든 기기의 `live_sessions`와 `sessions_24h`를 질의 하나로 읽습니다.
+fn host_counts_all(conn: &Connection, cutoff: &str) -> rusqlite::Result<HashMap<i64, HostCounts>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT host_id,
+                SUM(CASE WHEN state NOT IN ('ended', 'dead') THEN 1 ELSE 0 END),
+                SUM(CASE WHEN state NOT IN ('ended', 'dead')
+                              OR started_at >= ?1
+                              OR last_event_at >= ?1
+                              OR (ended_at IS NOT NULL AND ended_at >= ?1)
+                         THEN 1 ELSE 0 END)
+         FROM sessions
+         GROUP BY host_id",
     )?;
-    Ok(json!({
+    let rows = stmt.query_map([cutoff], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            HostCounts {
+                live: row.get::<_, i64>(1)?,
+                sessions_24h: row.get::<_, i64>(2)?,
+            },
+        ))
+    })?;
+    rows.collect()
+}
+
+/// 기기 하나의 `live_sessions`와 `sessions_24h`를 읽습니다(SSE·세션 상세).
+fn host_counts_one(conn: &Connection, host_id: i64, cutoff: &str) -> rusqlite::Result<HostCounts> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN state NOT IN ('ended', 'dead') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN state NOT IN ('ended', 'dead')
+                                       OR started_at >= ?2
+                                       OR last_event_at >= ?2
+                                       OR (ended_at IS NOT NULL AND ended_at >= ?2)
+                                  THEN 1 ELSE 0 END), 0)
+         FROM sessions
+         WHERE host_id = ?1",
+        params![host_id, cutoff],
+        |row| {
+            Ok(HostCounts {
+                live: row.get(0)?,
+                sessions_24h: row.get(1)?,
+            })
+        },
+    )
+}
+
+impl HostFilter {
+    /// 기기 하나가 필터 조건에 맞는지 검사합니다.
+    fn matches(
+        &self,
+        host: &Host,
+        meta: Option<&HostMeta>,
+        presence: HostPresence,
+        outdated: Option<bool>,
+    ) -> bool {
+        if let Some(wanted) = &self.group
+            && meta.and_then(|m| m.group.as_deref()) != Some(wanted.as_str())
+        {
+            return false;
+        }
+        if let Some(wanted) = self.presence
+            && presence != wanted
+        {
+            return false;
+        }
+        if let Some(wanted_online) = self.status
+            && host.online != wanted_online
+        {
+            return false;
+        }
+        if let Some(wanted) = &self.arch
+            && host.arch.as_deref() != Some(wanted.as_str())
+        {
+            return false;
+        }
+        if self.outdated_only && outdated != Some(true) {
+            return false;
+        }
+        if let Some(needle) = &self.q {
+            let needle = needle.to_lowercase();
+            let display_name = meta
+                .and_then(|m| m.display_name.as_deref())
+                .or(host.display_name.as_deref());
+            let note = meta.and_then(|m| m.note.as_deref());
+            let hit = host.name.to_lowercase().contains(&needle)
+                || display_name.is_some_and(|s| s.to_lowercase().contains(&needle))
+                || note.is_some_and(|s| s.to_lowercase().contains(&needle));
+            if !hit {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// `GET /api/v1/hosts`의 한 행입니다.
+fn host_json_with_counts(
+    host: &Host,
+    counts: HostCounts,
+    now: Timestamp,
+    configured: Option<&HashMap<String, HostMeta>>,
+    hub_version: &str,
+) -> Value {
+    let meta = configured.and_then(|map| map.get(&host.name));
+    let is_configured = meta.is_some();
+    let group = meta.and_then(|m| m.group.as_deref());
+    let display_name = meta
+        .and_then(|m| m.display_name.as_deref())
+        .or(host.display_name.as_deref());
+    let note = meta.and_then(|m| m.note.as_deref());
+    let presence = HostPresence::derive(host.last_heartbeat_at, now);
+    let outdated = is_outdated(host.agent_version.as_deref(), hub_version);
+    json!({
         "host_id": host.host_id,
         "name": host.name,
-        "display_name": host.display_name,
+        "display_name": display_name,
+        "group": group,
+        "note": note,
+        "configured": is_configured,
         "os": host.os,
+        "arch": host.arch,
         "agent_version": host.agent_version,
+        "outdated": outdated,
         "capabilities": host.capabilities,
+        "first_seen_at": host.first_seen_at.map(column),
         "last_heartbeat_at": host.last_heartbeat_at.map(column),
         "status": if host.online { "online" } else { "offline" },
-        "live_sessions": live_sessions,
-    }))
+        "presence": presence.as_str(),
+        "live_sessions": counts.live,
+        "sessions_24h": counts.sessions_24h,
+    })
 }
 
 /// `GET /api/v1/sessions`의 한 행입니다.
@@ -2296,10 +2675,7 @@ mod tests {
     const OFFLINE_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
 
     fn host(name: &str) -> HostEntry {
-        HostEntry {
-            name: name.to_owned(),
-            token_sha256: "x".repeat(64),
-        }
+        HostEntry::new(name, "x".repeat(64))
     }
 
     fn at(secs: i64) -> Timestamp {
@@ -2387,6 +2763,7 @@ mod tests {
                     ts: now,
                     agent_version: "0.1.0".to_owned(),
                     os: Some("macos".to_owned()),
+                    arch: Some("aarch64".to_owned()),
                     capabilities: Default::default(),
                     processes,
                 },
@@ -3021,7 +3398,7 @@ mod tests {
         let beat = at(T0 + 20);
         heartbeat(&hub.store, &mac_b, beat, vec![process(PID, at(T0))]);
         assert_eq!(
-            hub.store.hosts_json().expect("hosts")[0]["status"],
+            hub.store.hosts_json(beat).expect("hosts")[0]["status"],
             "online"
         );
 
@@ -3055,7 +3432,7 @@ mod tests {
             "once is enough"
         );
 
-        let hosts = hub.store.hosts_json().expect("hosts");
+        let hosts = hub.store.hosts_json(at(T0 + 20 + 200)).expect("hosts");
         assert_eq!(hosts[0]["status"], "offline");
         assert_eq!(
             hosts[0]["live_sessions"], 1,
@@ -3077,7 +3454,7 @@ mod tests {
         heartbeat(&hub.store, &mac_b, at(T0 + 200), vec![process(PID, at(T0))]);
         assert_eq!(session_row(&hub.store, "s1")["display_state"], "working");
         assert_eq!(
-            hub.store.hosts_json().expect("hosts")[0]["status"],
+            hub.store.hosts_json(at(T0 + 200)).expect("hosts")[0]["status"],
             "online"
         );
     }
@@ -3206,13 +3583,15 @@ mod tests {
             "claude-desktop"
         );
 
-        let hosts = hub.store.hosts_json().expect("hosts");
+        let hosts = hub.store.hosts_json(beat).expect("hosts");
         assert_eq!(hosts.len(), 1);
         let mac_b_row = &hosts[0];
         assert_eq!(mac_b_row["name"], "mac-b");
         assert_eq!(mac_b_row["status"], "online");
+        assert_eq!(mac_b_row["presence"], "online");
         assert_eq!(mac_b_row["agent_version"], "0.1.0");
         assert_eq!(mac_b_row["os"], "macos");
+        assert_eq!(mac_b_row["arch"], "aarch64");
         assert_eq!(
             mac_b_row["capabilities"],
             json!({"remote_actions": [], "tmux": false})
@@ -3235,13 +3614,14 @@ mod tests {
                         ts: at(T0),
                         agent_version: version.to_owned(),
                         os: Some("macos".to_owned()),
+                        arch: Some("aarch64".to_owned()),
                         capabilities: ccwatch_core::wire::Capabilities::default(),
                         processes: Vec::new(),
                     },
                     at(T0),
                 )
                 .expect("heartbeat");
-            let hosts = hub.store.hosts_json().expect("hosts");
+            let hosts = hub.store.hosts_json(at(T0)).expect("hosts");
             assert_eq!(hosts[0]["agent_version"], version);
         }
     }
@@ -3283,7 +3663,7 @@ mod tests {
         );
         assert_eq!(session_row(&hub.store, "on-mac-c")["missing_beats"], 0);
 
-        let hosts = hub.store.hosts_json().expect("hosts");
+        let hosts = hub.store.hosts_json(at(T0 + 20)).expect("hosts");
         assert_eq!(hosts.len(), 2);
         assert_eq!(
             hosts.iter().map(|h| h["name"].clone()).collect::<Vec<_>>(),
@@ -3410,7 +3790,7 @@ mod tests {
         assert_eq!(messages.iter().map(|m| m.0).collect::<Vec<_>>(), ["host"]);
         assert_eq!(
             serde_json::from_str::<Value>(&messages[0].1).expect("json"),
-            hub.store.hosts_json().expect("hosts")[0]
+            hub.store.hosts_json(at(T0 + 20)).expect("hosts")[0]
         );
 
         // 프로세스가 사라집니다: 세션 메시지만 나갑니다(기기 상태는 그대로).
@@ -3548,7 +3928,7 @@ mod tests {
         );
         assert!(drained(&mut rx).is_empty());
         assert_eq!(
-            hub.store.hosts_json().expect("hosts").len(),
+            hub.store.hosts_json(at(T0 + 10)).expect("hosts").len(),
             1,
             "the host is now known (offline)"
         );
@@ -3603,6 +3983,11 @@ mod m9_tests;
 /// 둡니다.
 #[cfg(test)]
 mod m9_2_tests;
+
+/// M11 1단계 시험(아키텍처·그룹·버전 비교·`presence`·`sessions_24h`·`first_seen_at`·필터)도
+/// 따로 둡니다.
+#[cfg(test)]
+mod m11_tests;
 
 /// 유령 세션 시험(판정·숨김·읽기 걸러냄, 2026-12-14 설계 §1)도 따로 둡니다.
 #[cfg(test)]

@@ -22,8 +22,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 /// 번호가 붙은마이그레이션입니다. `MIGRATIONS[n-1]`은 `n`번 스키마를 만듭니다.
 ///
 /// 새 스키마 변경은 **목록 끝에** 붙입니다. 한 번 배포된 항목은 고치지 않습니다.
-/// 번호는 1부터 끝까지 빈칸 없이 이어져야 합니다. 운영 데이터베이스에 이미 기록된
-/// 번호와 겹쳐 못 쓰게 된 자리는 비워 두고 다음 번호로 넘어갑니다(9번 참조).
+/// 번호는 1부터 끝까지 빈칸 없이 이어져야 합니다. 9번(M11)과 10번(유령 숨김)은 두 갈래에서
+/// 따로 만들어져 합쳐졌습니다. 10번은 `IF NOT EXISTS`로 어느 쪽 DB에서도 멱등입니다.
 const MIGRATIONS: &[&str] = &[
     // 1: M1 초기 스키마 (설계 §5.3).
     "
@@ -276,14 +276,29 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX session_links_receiver ON session_links(receiver_session, ts);
     CREATE INDEX session_links_sender ON session_links(sender_session, ts);
     ",
-    // 9: 예약된 자리입니다. 아무것도 하지 않습니다.
+    // 9: M11 1단계 — 기기의 CPU 아키텍처(`arch`)와 최초 관측 시각(`first_seen_at`)
+    // (docs/tasks/m11.md 1단계).
     //
-    // 운영 데이터베이스에는 9번이 이미 적용된 것으로 기록되어 있습니다(앞선 배포의
-    // 다른 9번과 겹쳤습니다). 그래서 `session_hides` 를 9번으로 내보낸 빌드는 이
-    // 마이그레이션을 "이미 적용됨"으로 건너뛰어 표를 만들지 못했고, 운영에서는 표를
-    // 손으로 만들어 복구했습니다. 숨김 표는 아래 10번으로 옮겼고, 이 자리는 번호가
-    // 빈칸 없이 이어지도록 비워 둡니다.
-    "",
+    // - `arch`는 최신 하트비트가 보낸 `std::env::consts::ARCH` 값입니다(`aarch64`, `x86_64`).
+    //   옛 에이전트나 하트비트를 아직 보낸 적 없는 기기는 `NULL`입니다.
+    // - `first_seen_at`은 허브가 그 기기의 통신을 처음 본 시각(RFC 3339)입니다. 기존 행은
+    //   `last_heartbeat_at`·세션의 `started_at`·이벤트의 `received_at`·기기의 `online` 전이
+    //   시각 가운데 가장 이른 값으로 채워 두고, 이력이 전혀 없는 행은 `NULL`로 둡니다.
+    //   보관 정리로 오래된 이벤트·세션·전이가 지워져도 이 열은 남습니다.
+    "
+    ALTER TABLE hosts ADD COLUMN arch TEXT;
+    ALTER TABLE hosts ADD COLUMN first_seen_at TEXT;
+
+    UPDATE hosts SET first_seen_at = NULLIF(
+        MIN(
+            COALESCE(last_heartbeat_at, '9999-12-31T23:59:59.999Z'),
+            COALESCE((SELECT MIN(started_at) FROM sessions WHERE sessions.host_id = hosts.host_id), '9999-12-31T23:59:59.999Z'),
+            COALESCE((SELECT MIN(received_at) FROM events WHERE events.host_id = hosts.host_id), '9999-12-31T23:59:59.999Z'),
+            COALESCE((SELECT MIN(at) FROM transitions WHERE transitions.host_id = hosts.host_id AND kind = 'host' AND state = 'online'), '9999-12-31T23:59:59.999Z')
+        ),
+        '9999-12-31T23:59:59.999Z'
+    );
+    ",
     // 10: 유령 세션 숨김 표 `session_hides` (docs/ghost-cleanup-state-colors-design-2026-12-14.md §1).
     //
     // 숨김은 되돌릴 수 있는 표시일 뿐 데이터를 지우거나 옮기지 않습니다(보관·삭제는
@@ -420,8 +435,12 @@ mod tests {
         }
         // M1 명세가 더하라고 한 두 열이 있습니다.
         let session_columns = columns(&conn, "sessions");
+        let host_columns = columns(&conn, "hosts");
         assert!(session_columns.contains(&"view_json".to_owned()));
-        assert!(columns(&conn, "hosts").contains(&"heartbeat_processes_json".to_owned()));
+        assert!(host_columns.contains(&"heartbeat_processes_json".to_owned()));
+        // M11 1단계가 더한 열입니다(docs/tasks/m11.md 1단계).
+        assert!(host_columns.contains(&"arch".to_owned()));
+        assert!(host_columns.contains(&"first_seen_at".to_owned()));
         // M2가 더한 열과 표입니다(docs/tasks/m2.md §1, §5).
         assert!(session_columns.contains(&"origin".to_owned()));
         for column in [
@@ -1418,7 +1437,7 @@ mod tests {
         assert_eq!(
             MIGRATIONS.len(),
             10,
-            "M1, M2, M3, M4, M5-2, M6, M8, M9, a reserved 9th slot and ghosts"
+            "M1, M2, M3, M4, M5-2, M6, M8, M9, M11 and ghosts"
         );
 
         // 앞선 두 표의 행은 그대로입니다.
@@ -1735,8 +1754,165 @@ mod tests {
         assert_eq!(count, 1);
     }
 
-    /// 운영 사고를 재현한 데이터베이스입니다. `schema_version`에는 앞선 배포의 다른
-    /// 9번이 이미 기록되어 있고, `recovered`이면 사고 복구로 손으로 만든
+    /// M9 스키마(버전 8까지)로 만든 데이터베이스입니다. `hosts`에 아직 `arch`·`first_seen_at`이
+    /// 없고, 여러 기기의 하트비트·세션·이벤트·전이 이력이 섞여 있습니다.
+    fn open_v8(path: &Path) -> Connection {
+        let mut conn = Connection::open(path).expect("open");
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .expect("pragma");
+        let tx = conn.transaction().expect("tx");
+        tx.execute_batch(
+            "CREATE TABLE schema_version (
+                version    INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .expect("the version table");
+        for (index, sql) in MIGRATIONS.iter().take(8).enumerate() {
+            tx.execute_batch(sql).expect("a migration");
+            let version = i64::try_from(index).expect("small") + 1;
+            tx.execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (?1, '2026-12-12T00:00:00.000Z')",
+                [version],
+            )
+            .expect("a version row");
+        }
+        // 1: 하트비트만 있음 → last_heartbeat_at
+        tx.execute(
+            "INSERT INTO hosts (host_id, name, last_heartbeat_at, status)
+             VALUES (1, 'mac-a', '2026-12-10T05:00:00.000Z', 'online')",
+            [],
+        )
+        .expect("host 1");
+        // 2: 세션 시작이 하트비트보다 이름 → sessions.started_at
+        tx.execute(
+            "INSERT INTO hosts (host_id, name, last_heartbeat_at, status)
+             VALUES (2, 'mac-b', '2026-12-11T05:00:00.000Z', 'online')",
+            [],
+        )
+        .expect("host 2");
+        tx.execute(
+            "INSERT INTO sessions (session_id, host_id, state, state_since, last_event_at,
+                                   started_at, view_json)
+             VALUES ('s-old', 2, 'ended', '2026-12-08T01:00:00.000Z',
+                     '2026-12-08T01:00:00.000Z', '2026-12-08T00:30:00.000Z', '{}')",
+            [],
+        )
+        .expect("session");
+        // 3: 이벤트 수신이 가장 이름 → events.received_at
+        tx.execute(
+            "INSERT INTO hosts (host_id, name, last_heartbeat_at, status)
+             VALUES (3, 'linux-a', '2026-12-11T10:00:00.000Z', 'offline')",
+            [],
+        )
+        .expect("host 3");
+        tx.execute(
+            "INSERT INTO events (host_id, seq, session_id, event, ts, received_at, data_json)
+             VALUES (3, 1, 's-ev', 'SessionStart', '2026-12-07T02:00:00.000Z',
+                     '2026-12-07T02:00:01.000Z', '{}')",
+            [],
+        )
+        .expect("event");
+        // 4: online 전이가 가장 이름 → transitions.at (offline 전이는 제외)
+        tx.execute(
+            "INSERT INTO hosts (host_id, name, last_heartbeat_at, status)
+             VALUES (4, 'linux-b', '2026-12-11T12:00:00.000Z', 'offline')",
+            [],
+        )
+        .expect("host 4");
+        tx.execute(
+            "INSERT INTO transitions (at, kind, host_id, state)
+             VALUES ('2026-12-05T00:00:00.000Z', 'host', 4, 'offline')",
+            [],
+        )
+        .expect("offline transition");
+        tx.execute(
+            "INSERT INTO transitions (at, kind, host_id, state)
+             VALUES ('2026-12-06T03:00:00.000Z', 'host', 4, 'online')",
+            [],
+        )
+        .expect("online transition");
+        // 5: 아무 이력도 없음(offline 전이만 있더라도) → NULL
+        tx.execute(
+            "INSERT INTO hosts (host_id, name, last_heartbeat_at, status)
+             VALUES (5, 'linux-c', NULL, 'offline')",
+            [],
+        )
+        .expect("host 5");
+        tx.execute(
+            "INSERT INTO transitions (at, kind, host_id, state)
+             VALUES ('2026-12-09T00:00:00.000Z', 'host', 5, 'offline')",
+            [],
+        )
+        .expect("offline only transition");
+        tx.commit().expect("commit");
+        conn
+    }
+
+    #[test]
+    fn an_m9_database_upgrades_in_place_and_backfills_host_arch_and_first_seen() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("hub.db");
+        let old = open_v8(&path);
+        assert!(!columns(&old, "hosts").contains(&"arch".to_owned()));
+        assert!(!columns(&old, "hosts").contains(&"first_seen_at".to_owned()));
+        drop(old);
+
+        let conn = open(&path).expect("upgrade");
+        assert_eq!(
+            versions(&conn),
+            (1..=i64::try_from(MIGRATIONS.len()).expect("small")).collect::<Vec<i64>>()
+        );
+        assert!(columns(&conn, "hosts").contains(&"arch".to_owned()));
+        assert!(columns(&conn, "hosts").contains(&"first_seen_at".to_owned()));
+
+        let rows: Vec<(String, Option<String>, Option<String>)> = {
+            let mut stmt = conn
+                .prepare("SELECT name, arch, first_seen_at FROM hosts ORDER BY host_id")
+                .expect("prepare");
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .expect("query")
+                .map(|row| row.expect("row"))
+                .collect()
+        };
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "mac-a".to_owned(),
+                    None,
+                    Some("2026-12-10T05:00:00.000Z".to_owned())
+                ),
+                (
+                    "mac-b".to_owned(),
+                    None,
+                    Some("2026-12-08T00:30:00.000Z".to_owned())
+                ),
+                (
+                    "linux-a".to_owned(),
+                    None,
+                    Some("2026-12-07T02:00:01.000Z".to_owned())
+                ),
+                (
+                    "linux-b".to_owned(),
+                    None,
+                    Some("2026-12-06T03:00:00.000Z".to_owned())
+                ),
+                ("linux-c".to_owned(), None, None),
+            ]
+        );
+
+        // 다시 열어도 9번이 되풀이되지 않습니다.
+        drop(conn);
+        let again = open(&path).expect("open again");
+        assert_eq!(
+            versions(&again),
+            (1..=i64::try_from(MIGRATIONS.len()).expect("small")).collect::<Vec<i64>>()
+        );
+    }
+
+    /// 운영 사고를 재현한 데이터베이스입니다. `schema_version`에는 다른 9번을 내보낸
+    /// 공개 빌드(3fd0ab7 이전)가 9번만 기록하고, `recovered`이면 사고 복구로 손으로 만든
     /// `session_hides` 표가 행 하나와 함께 있습니다.
     fn open_v9_recovered(path: &Path, recovered: bool) -> Connection {
         let mut conn = Connection::open(path).expect("open");

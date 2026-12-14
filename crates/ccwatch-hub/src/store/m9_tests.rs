@@ -32,10 +32,7 @@ const PROJECT_A: &str = "/Users/alice/working/apps/project-a";
 const CCWATCH: &str = "/Users/alice/working/tools/ccwatch";
 
 fn host(name: &str) -> HostEntry {
-    HostEntry {
-        name: name.to_owned(),
-        token_sha256: "x".repeat(64),
-    }
+    HostEntry::new(name, "x".repeat(64))
 }
 
 fn at(secs: i64) -> Timestamp {
@@ -117,6 +114,7 @@ fn register_named_session(
                 host: host_name.to_owned(),
                 ts: now,
                 os: Some("macos".to_owned()),
+                arch: Some("aarch64".to_owned()),
                 agent_version: "0.1.0".to_owned(),
                 capabilities: Capabilities::default(),
                 processes: vec![Process {

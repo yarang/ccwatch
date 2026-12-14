@@ -136,10 +136,7 @@ impl Hub {
 
 /// 공통 도구의 토큰으로 등록된 기기 `mac-b` 입니다.
 fn mac_b() -> HostEntry {
-    HostEntry {
-        name: HOST.to_owned(),
-        token_sha256: sha256_hex(TOKEN),
-    }
+    HostEntry::new(HOST, sha256_hex(TOKEN))
 }
 
 /// `ccwatch` 를 부를 때 새 기기의 모습으로 만드는 환경입니다. 시험을 돌린 셸의
@@ -703,13 +700,7 @@ async fn one_command_sets_up_a_fresh_device_and_only_the_hash_leaves_it() {
     // 운영자: 블록을 hub.toml 에 넣고 허브를 **같은 주소**로 다시 시작합니다.
     let addr = hub.addr;
     hub.handle.stop().await.expect("a graceful stop");
-    let hosts = vec![
-        mac_b(),
-        HostEntry {
-            name: DEVICE.to_owned(),
-            token_sha256: hash.clone(),
-        },
-    ];
+    let hosts = vec![mac_b(), HostEntry::new(DEVICE, hash.clone())];
     let hub = Hub::start(addr, &fresh.dist, hosts).await;
     assert_eq!(
         hub.addr, addr,

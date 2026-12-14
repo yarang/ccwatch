@@ -1003,10 +1003,7 @@ mod tests {
         };
         store
             .ingest(
-                &HostEntry {
-                    name: "mac-b".to_owned(),
-                    token_sha256: "x".repeat(64),
-                },
+                &HostEntry::new("mac-b", "x".repeat(64)),
                 &IngestBody {
                     host: "mac-b".to_owned(),
                     events: vec![envelope],

@@ -38,10 +38,7 @@ const DAY: i64 = 86_400;
 const OFFLINE_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
 
 fn host(name: &str) -> HostEntry {
-    HostEntry {
-        name: name.to_owned(),
-        token_sha256: "x".repeat(64),
-    }
+    HostEntry::new(name, "x".repeat(64))
 }
 
 fn at(secs: i64) -> Timestamp {
@@ -171,6 +168,7 @@ fn heartbeat(store: &Store, host: &HostEntry, now: Timestamp, processes: Vec<Pro
                 ts: now,
                 agent_version: "0.1.0".to_owned(),
                 os: Some("macos".to_owned()),
+                arch: Some("aarch64".to_owned()),
                 capabilities: Default::default(),
                 processes,
             },

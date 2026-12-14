@@ -3,7 +3,9 @@
 //! M1에서는 인증이 없습니다(명세: 허브는 `127.0.0.1`에 묶이고 tailnet으로만
 //! 공개됩니다).
 //!
-//! - `GET /api/v1/hosts` → `{"server_time": …, "hosts": [행, …]}`
+//! - `GET /api/v1/hosts` → `{"server_time": …, "hub_version": …, "hosts": [행, …]}`
+//!   선택 질의: `group`, `presence` (`online|stale|offline|never`),
+//!   `status` (`online|offline`), `arch`, `outdated=1`, `q` (M11 1단계).
 //! - `GET /api/v1/sessions?all=0|1` → `{"server_time": …, "idle_after_secs": …,
 //!   "sessions": [행, …], "projects": […]}`. `all=1`이 아니면 `ended`를 뺍니다.
 //!   `projects`는 프로젝트 필터의 선택지입니다(M2 §4). 숨긴 유령 세션도 기본으로
@@ -37,6 +39,8 @@ use crate::http::detail::single;
 use crate::http::map::name;
 use crate::sse;
 use crate::state::AppState;
+use crate::store::HostFilter;
+use crate::store::HostPresence;
 
 /// 읽기 요청 하나가 끝나야 하는 시간입니다. SSE 스트림에는 두지 않습니다.
 const READ_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -62,6 +66,8 @@ pub(crate) fn router() -> Router<AppState> {
 struct HostsResponse {
     /// 응답을 만든 허브 시각입니다.
     server_time: Timestamp,
+    /// 허브 실행 파일의 버전입니다(`CCWATCH_FULL_VERSION`, M11 1단계).
+    hub_version: String,
     /// 기기 행입니다. `host` SSE 이벤트의 data와 같은 모양입니다.
     hosts: Vec<Value>,
 }
@@ -80,16 +86,67 @@ struct SessionsResponse {
     projects: Vec<String>,
 }
 
-async fn hosts(State(state): State<AppState>) -> Result<Json<HostsResponse>, AppError> {
+async fn hosts(
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<HostsResponse>, AppError> {
+    let filter = hosts_filter(query.as_deref())?;
     let response = state
-        .blocking(|store| {
+        .blocking(move |store| {
+            let now = Timestamp::now();
             Ok(HostsResponse {
-                server_time: Timestamp::now(),
-                hosts: store.hosts_json()?,
+                server_time: now,
+                hub_version: store.hub_version().to_owned(),
+                hosts: store.hosts_json_filtered(now, &filter)?,
             })
         })
         .await?;
     Ok(Json(response))
+}
+
+/// `GET /api/v1/hosts`의 질의 매개변수를 해석합니다(M11 1단계).
+///
+/// - `group`: 정확 일치 문자열(비면 필터 없음)
+/// - `presence`: `online`·`stale`·`offline`·`never`(그 외는 400)
+/// - `status`: `online`·`offline`(그 외는 400)
+/// - `arch`: 정확 일치 문자열(비면 필터 없음)
+/// - `outdated`: `0`·`false`·`1`·`true`(그 외는 400)
+/// - `q`: `name`·`display_name`·`note` 부분 문자열(대소문자 무시, 공백뿐이면 필터 없음)
+fn hosts_filter(query: Option<&str>) -> Result<HostFilter, AppError> {
+    let group = name(query, "group")?;
+    let presence = match name(query, "presence")? {
+        Some(value) => Some(HostPresence::parse(&value).ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "the query parameter `presence` must be one of online, stale, offline, never, not {value:?}"
+            ))
+        })?),
+        None => None,
+    };
+    let status = match name(query, "status")? {
+        Some(value) => Some(match value.as_str() {
+            "online" => true,
+            "offline" => false,
+            _ => {
+                return Err(AppError::BadRequest(format!(
+                    "the query parameter `status` must be one of online, offline (use `presence` for online, stale, offline, never), not {value:?}"
+                )));
+            }
+        }),
+        None => None,
+    };
+    let arch = name(query, "arch")?;
+    let outdated_only = flag(query, "outdated")?;
+    let q = name(query, "q")?
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    Ok(HostFilter {
+        group,
+        presence,
+        status,
+        arch,
+        outdated_only,
+        q,
+    })
 }
 
 async fn sessions(
@@ -267,5 +324,57 @@ mod tests {
                 .unwrap_err()
                 .contains("more than once")
         );
+    }
+
+    #[test]
+    fn hosts_filter_parses_all_supported_query_parameters() {
+        let parse = |q: Option<&str>| hosts_filter(q).map_err(|err| err.to_string());
+        assert_eq!(parse(None), Ok(HostFilter::default()));
+        assert_eq!(
+            parse(Some("group=&presence=&status=&arch=&q=")),
+            Ok(HostFilter::default())
+        );
+        assert_eq!(
+            parse(Some(
+                "group=mac&presence=stale&status=offline&arch=aarch64&outdated=1&q=%20mac-a%20"
+            )),
+            Ok(HostFilter {
+                group: Some("mac".to_owned()),
+                presence: Some(HostPresence::Stale),
+                status: Some(false),
+                arch: Some("aarch64".to_owned()),
+                outdated_only: true,
+                q: Some("mac-a".to_owned()),
+            })
+        );
+        assert_eq!(
+            parse(Some("presence=never&status=online&outdated=0")),
+            Ok(HostFilter {
+                group: None,
+                presence: Some(HostPresence::Never),
+                status: Some(true),
+                arch: None,
+                outdated_only: false,
+                q: None,
+            })
+        );
+        for (bad, needle) in [
+            ("presence=unknown", "presence"),
+            ("presence=ONLINE", "presence"),
+            ("status=stale", "presence"),
+            ("status=never", "presence"),
+            ("status=bogus", "status"),
+            ("outdated=2", "outdated"),
+            ("outdated=yes", "outdated"),
+            ("outdated=", "outdated"),
+            ("group=a&group=b", "more than once"),
+            ("presence=online&presence=offline", "more than once"),
+            ("arch=arm&arch=x86_64", "more than once"),
+            ("q=a&q=b", "more than once"),
+            ("q=%ZZ", "invalid_query"),
+        ] {
+            let err = parse(Some(bad)).expect_err("must be rejected");
+            assert!(err.contains(needle), "{bad:?} -> {err}");
+        }
     }
 }

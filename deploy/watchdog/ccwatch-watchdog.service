@@ -1,0 +1,17 @@
+# ccwatch hub 외부 감시(watchdog) systemd 사용자 서비스입니다.
+#
+# ccwatch-watchdog.timer에 의해 1분마다 실행되며, 허브 /healthz 응답을 점검하고
+# 장애 감지 시 ntfy와 Mattermost 웹훅으로 외부 알림을 전송합니다.
+# 감시 대상 장애는 정상 실행(종료 코드 0)으로 처리하므로 유닛 실패가 누적되지 않습니다.
+
+[Unit]
+Description=ccwatch hub external watchdog
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/libexec/ccwatch/ccwatch-watchdog.sh
+Nice=10
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=64M
+TimeoutStartSec=60

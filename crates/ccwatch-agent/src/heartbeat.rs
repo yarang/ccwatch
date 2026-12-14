@@ -26,10 +26,12 @@ use crate::registry::Registry;
 ///   ([`crate::actions::resolve`]). `remote_actions`는 설정 `[agent] remote_actions`
 ///   가운데 쓸 준비가 된 것이고, `tmux`는 resume에 쓸 수 있는 tmux(3.3 이상)이
 ///   있다는 뜻입니다.
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     host: &str,
     agent_version: &str,
     os: &str,
+    arch: &str,
     processes: &[(i32, ProcInfo)],
     registry: Option<&Registry>,
     capabilities: &Capabilities,
@@ -58,6 +60,7 @@ pub fn build(
         ts: now,
         agent_version: agent_version.to_owned(),
         os: Some(os.to_owned()),
+        arch: Some(arch.to_owned()),
         capabilities: capabilities.clone(),
         processes,
     }
@@ -101,6 +104,11 @@ pub fn os_name() -> &'static str {
 
 /// WSL 하트비트의 `os` 값입니다.
 pub const WSL_OS: &str = "linux-wsl";
+
+/// 하트비트의 `arch` 값입니다(`std::env::consts::ARCH`: 예 `aarch64`, `x86_64`).
+pub const fn arch_name() -> &'static str {
+    std::env::consts::ARCH
+}
 
 /// 커널 이름(`osrelease`)이 WSL2의 것인지 알려 줍니다.
 ///
@@ -175,6 +183,7 @@ mod tests {
             "mac-b",
             "0.1.0",
             "macos",
+            "aarch64",
             &procs,
             None,
             &capabilities(&[], true),
@@ -185,6 +194,7 @@ mod tests {
         assert_eq!(heartbeat.ts, now());
         assert_eq!(heartbeat.agent_version, "0.1.0");
         assert_eq!(heartbeat.os.as_deref(), Some("macos"));
+        assert_eq!(heartbeat.arch.as_deref(), Some("aarch64"));
         assert_eq!(heartbeat.capabilities.remote_actions.len(), 0);
         assert!(heartbeat.capabilities.tmux);
         assert_eq!(heartbeat.processes.len(), 2);
@@ -229,6 +239,7 @@ mod tests {
             "mac-b",
             "0.1.0",
             "macos",
+            "aarch64",
             &procs,
             Some(&registry),
             &capabilities(&[], false),
@@ -269,6 +280,7 @@ mod tests {
             "mac-b",
             "0.1.0",
             "macos",
+            "aarch64",
             &procs,
             Some(&registry),
             &capabilities(&[], false),
@@ -279,6 +291,7 @@ mod tests {
             "mac-b",
             "0.1.0",
             "macos",
+            "aarch64",
             &procs,
             None,
             &capabilities(&[], false),
@@ -296,6 +309,7 @@ mod tests {
             "mac-b",
             "0.1.0",
             "macos",
+            "aarch64",
             &[],
             None,
             &capabilities(&["kill", "resume"], true),
@@ -311,6 +325,7 @@ mod tests {
             "mac-c",
             "0.1.0",
             "macos",
+            "aarch64",
             &[],
             None,
             &capabilities(&["kill"], true),
@@ -326,6 +341,7 @@ mod tests {
             "mac-b",
             "0.1.0",
             "macos",
+            "aarch64",
             &[],
             None,
             &capabilities(&[], false),
@@ -348,6 +364,7 @@ mod tests {
             "mac-b",
             "0.1.0",
             "macos",
+            "aarch64",
             &procs,
             None,
             &capabilities(&[], true),
@@ -362,12 +379,19 @@ mod tests {
                 "ts": NOW,
                 "agent_version": "0.1.0",
                 "os": "macos",
+                "arch": "aarch64",
                 "capabilities": {"remote_actions": [], "tmux": true},
                 "processes": [{"pid": 7, "proc_start": "1970-01-01T00:00:00Z", "exe": "claude",
                                "session_id": null, "name": null, "registry_status": null,
                                "cwd": null, "entrypoint": null}]
             })
         );
+    }
+
+    #[test]
+    fn arch_name_matches_std_env_consts_arch() {
+        assert_eq!(arch_name(), std::env::consts::ARCH);
+        assert!(!arch_name().is_empty());
     }
 
     #[test]

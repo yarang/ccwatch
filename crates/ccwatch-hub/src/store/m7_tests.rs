@@ -49,10 +49,7 @@ const CCWATCH: &str = "/Users/alice/working/tools/ccwatch";
 const CCWATCH_PROJECT: &str = "~/working/tools/ccwatch";
 
 fn host(name: &str) -> HostEntry {
-    HostEntry {
-        name: name.to_owned(),
-        token_sha256: "x".repeat(64),
-    }
+    HostEntry::new(name, "x".repeat(64))
 }
 
 fn at(secs: i64) -> Timestamp {
@@ -165,6 +162,7 @@ fn beat(store: &Store, host_name: &str, secs: i64, processes: Vec<Process>) {
                 ts: at(T0 + secs),
                 agent_version: "0.1.0".to_owned(),
                 os: Some("macos".to_owned()),
+                arch: Some("aarch64".to_owned()),
                 capabilities: Capabilities::default(),
                 processes,
             },

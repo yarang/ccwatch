@@ -42,10 +42,7 @@ const CCWATCH: &str = "/Users/alice/working/tools/ccwatch";
 fn registered_hosts() -> Vec<HostEntry> {
     [("mac-b", TOKEN_MAC_B), ("mac-c", TOKEN_MAC_C)]
         .into_iter()
-        .map(|(name, token)| HostEntry {
-            name: name.to_owned(),
-            token_sha256: sha256_hex(token),
-        })
+        .map(|(name, token)| HostEntry::new(name, sha256_hex(token)))
         .collect()
 }
 

@@ -1,0 +1,46 @@
+# ccwatch hub 일일 스냅샷 백업 서비스입니다.
+#
+# ccwatch-backup.timer에 의해 매일 실행되며, 실행 중인 허브의 WAL 모드 SQLite DB를
+# 온라인 백업(Connection.backup)한 뒤 무결성 검사와 zstd 압축을 수행합니다.
+#
+# ---- ReadWritePaths에 /var/lib/ccwatch 전체를 지정하는 이유 ----
+# WAL 모드의 SQLite DB를 `file:...?mode=ro` URI로 열더라도, `-shm` 파일이 없거나
+# 공유 메모리 인덱스를 초기화해야 하는 상황에서는 SQLite가 DB 디렉터리에 `-shm`
+# 파일을 생성·매핑하려다 읽기 전용 오류로 실패할 수 있습니다.
+# ccwatch-backup.py는 먼저 `mode=ro`로 열기를 시도하고, 실패하면 일반 연결에
+# `PRAGMA query_only = ON`을 설정해 읽기 전용 의도를 유지한 채 폴백합니다.
+# 따라서 `/var/lib/ccwatch/snapshots`만 쓰기 허용하는 대신 `/var/lib/ccwatch` 전체를
+# ReadWritePaths로 열어 `-shm` 접근 실패를 방지하고, 실제 DB 변경은 query_only로
+# 차단합니다. 설정 디렉터리(/etc/ccwatch)는 복사만 하므로 ReadOnlyPaths로 유지합니다.
+
+[Unit]
+Description=ccwatch hub daily backup
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=ccwatch
+Group=ccwatch
+ExecStart=/usr/bin/python3 /usr/local/lib/ccwatch/ccwatch-backup.py
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+
+# ---- 보안 강화 ----
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ccwatch
+ReadOnlyPaths=/etc/ccwatch
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=

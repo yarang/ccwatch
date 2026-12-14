@@ -69,10 +69,7 @@ pub fn hub_config(addr: SocketAddr, db: &Path) -> HubConfig {
         listen: addr,
         db: db.to_path_buf(),
         idle_after: time::Duration::seconds(1_800),
-        hosts: vec![HostEntry {
-            name: HOST.to_owned(),
-            token_sha256: sha256_hex(TOKEN),
-        }],
+        hosts: vec![HostEntry::new(HOST, sha256_hex(TOKEN))],
         notify: None,
         dist: None,
         mattermost: None,

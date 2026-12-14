@@ -1,0 +1,17 @@
+# ccwatch hub 외부 감시(watchdog) systemd 사용자 타이머입니다.
+#
+# 부팅 후 2분 뒤 첫 점검을 시작하고, 이후 직전 실행이 끝난 시점으로부터
+# 1분 간격으로 ccwatch-watchdog.service를 실행합니다.
+# 감시 서버가 꺼져 있던 동안의 누락 실행은 몰아서 실행하지 않습니다(Persistent=false).
+
+[Unit]
+Description=Run ccwatch hub external watchdog every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

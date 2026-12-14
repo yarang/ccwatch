@@ -43,10 +43,7 @@ const CHILD: Proc = (22_401, T0 - 60);
 const SDK_CLI: &str = "sdk-cli";
 
 fn host(name: &str) -> HostEntry {
-    HostEntry {
-        name: name.to_owned(),
-        token_sha256: "x".repeat(64),
-    }
+    HostEntry::new(name, "x".repeat(64))
 }
 
 fn at(secs: i64) -> Timestamp {
@@ -200,6 +197,7 @@ fn beat(store: &Store, processes: Vec<Process>) {
                 ts: now(),
                 agent_version: "0.1.0".to_owned(),
                 os: Some("macos".to_owned()),
+                arch: Some("aarch64".to_owned()),
                 capabilities: Default::default(),
                 processes,
             },

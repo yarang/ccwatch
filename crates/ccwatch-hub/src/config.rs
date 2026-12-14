@@ -30,6 +30,9 @@
 //! [[hosts]]
 //! name = "mac-b"
 //! token_sha256 = "<hex>"
+//! group = "mac"                              # 선택(M11): 그룹(64자 이하)
+//! display_name = "Mac B"                     # 선택(M11): 화면 표시 이름(64자 이하)
+//! note = "주 개발 기기"                        # 선택(M11): 짧은 메모(200자 이하)
 //! ```
 //!
 //! - `listen`: 묶을 주소입니다. 기본값은 `127.0.0.1:7878`입니다. M1에서는 읽기
@@ -69,6 +72,15 @@ use crate::usage::ProviderRule;
 /// 기본 묶는 주소입니다.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
 
+/// `[[hosts]]` 선택 항목 `group`의 최대 글자 수입니다(M11 1단계).
+pub const MAX_HOST_GROUP_CHARS: usize = 64;
+
+/// `[[hosts]]` 선택 항목 `display_name`의 최대 글자 수입니다(M11 1단계).
+pub const MAX_HOST_DISPLAY_NAME_CHARS: usize = 64;
+
+/// `[[hosts]]` 선택 항목 `note`의 최대 글자 수입니다(M11 1단계).
+pub const MAX_HOST_NOTE_CHARS: usize = 200;
+
 /// 기기(토큰) 하나의 등록 정보입니다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +89,28 @@ pub struct HostEntry {
     pub name: String,
     /// 기기 토큰의 SHA-256(소문자 16진수 64자)입니다.
     pub token_sha256: String,
+    /// 기기가 속한 그룹입니다(선택, M11 1단계). 없으면 API에서 `null`입니다(UI는 `"기타"` 표시).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// 화면에 보여 줄 표시 이름입니다(선택, M11 1단계). 있으면 DB의 `display_name`보다 우선합니다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 운영자가 남긴 짧은 메모입니다(선택, M11 1단계).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl HostEntry {
+    /// 이름과 토큰 해시만으로 기본 기기 등록 정보를 만듭니다(선택 항목은 모두 `None`).
+    pub fn new(name: impl Into<String>, token_sha256: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            token_sha256: token_sha256.into(),
+            group: None,
+            display_name: None,
+            note: None,
+        }
+    }
 }
 
 /// 허브 설정입니다.
@@ -236,6 +270,16 @@ impl HubConfig {
             {
                 return Err(invalid("the same token is registered for another host"));
             }
+            host.group = check_host_optional("group", host.group, MAX_HOST_GROUP_CHARS)
+                .map_err(|reason| invalid(&reason))?;
+            host.display_name = check_host_optional(
+                "display_name",
+                host.display_name,
+                MAX_HOST_DISPLAY_NAME_CHARS,
+            )
+            .map_err(|reason| invalid(&reason))?;
+            host.note = check_host_optional("note", host.note, MAX_HOST_NOTE_CHARS)
+                .map_err(|reason| invalid(&reason))?;
             hosts.push(host);
         }
         Ok(Self {
@@ -360,10 +404,36 @@ pub fn check_host_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `[[hosts]]`의 선택 문자열 항목(`group`·`display_name`·`note`)을 검사하고 앞뒤 공백을 뗍니다.
+///
+/// - 제어 문자는 어느 자리에 있든 거절합니다.
+/// - 앞뒤 공백을 뗀 뒤 비어 있으면 거절합니다.
+/// - 글자 수(`chars().count()`)가 `max_chars`를 넘으면 거절합니다.
+fn check_host_optional(
+    field: &str,
+    value: Option<String>,
+    max_chars: usize,
+) -> Result<Option<String>, String> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    if raw.chars().any(char::is_control) {
+        return Err(format!("{field} must not contain control characters"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(format!("{field} must be at most {max_chars} characters"));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 /// `gen-token`이 출력할 `[[hosts]]` 블록을 만듭니다.
 ///
 /// 이름은 설정 검사와 같은 규칙으로 검사합니다. 출력이 그대로 `hub.toml`에
-/// 들어가야 하므니다.
+/// 들어가야 합니다.
 pub fn host_block(name: &str, token_sha256: &str) -> Result<String, HubConfigError> {
     let fail = |reason: String| HubConfigError::Host { index: 0, reason };
     check_host_name(name).map_err(fail)?;
@@ -371,10 +441,7 @@ pub fn host_block(name: &str, token_sha256: &str) -> Result<String, HubConfigErr
         return Err(fail("token_sha256 must be 64 hex characters".to_owned()));
     }
     let block = HostBlock {
-        hosts: vec![HostEntry {
-            name: name.to_owned(),
-            token_sha256: token_sha256.to_owned(),
-        }],
+        hosts: vec![HostEntry::new(name, token_sha256)],
     };
     toml::to_string(&block).map_err(|source| fail(source.to_string()))
 }
@@ -537,13 +604,7 @@ mod tests {
             format!("[[hosts]]\nname = \"mac-b\"\ntoken_sha256 = \"{SHA_A}\"\n")
         );
         let config = HubConfig::from_toml(&format!("db = 'x'\n{block}")).expect("valid config");
-        assert_eq!(
-            config.hosts,
-            vec![HostEntry {
-                name: "mac-b".to_owned(),
-                token_sha256: SHA_A.to_owned()
-            }]
-        );
+        assert_eq!(config.hosts, vec![HostEntry::new("mac-b", SHA_A)]);
         assert_eq!(
             HubConfig::from_toml(&format!(
                 "db = 'x'\n{}",
@@ -554,6 +615,103 @@ mod tests {
                 .name,
             "ws l"
         );
+    }
+
+    #[test]
+    fn host_optional_metadata_is_parsed_trimmed_and_validated() {
+        let config = HubConfig::from_toml(&format!(
+            "db = 'x'\n\
+             [[hosts]]\n\
+             name = 'mac-a'\n\
+             token_sha256 = '{SHA_A}'\n\
+             group = '  mac-dev  '\n\
+             display_name = '  맥 에이  '\n\
+             note = '  빌드·테스트 기기 (ARM64)  '\n\
+             [[hosts]]\n\
+             name = 'linux-a'\n\
+             token_sha256 = '{SHA_B}'\n"
+        ))
+        .expect("valid config");
+        assert_eq!(config.hosts[0].group.as_deref(), Some("mac-dev"));
+        assert_eq!(config.hosts[0].display_name.as_deref(), Some("맥 에이"));
+        assert_eq!(
+            config.hosts[0].note.as_deref(),
+            Some("빌드·테스트 기기 (ARM64)")
+        );
+        assert_eq!(config.hosts[1].group, None);
+        assert_eq!(config.hosts[1].display_name, None);
+        assert_eq!(config.hosts[1].note, None);
+
+        // 글자 수 경계는 한글도 글자 수로 셉니다.
+        let group_edge = "그".repeat(MAX_HOST_GROUP_CHARS);
+        let name_edge = "표".repeat(MAX_HOST_DISPLAY_NAME_CHARS);
+        let note_edge = "메".repeat(MAX_HOST_NOTE_CHARS);
+        let edge = HubConfig::from_toml(&format!(
+            "db = 'x'\n\
+             [[hosts]]\n\
+             name = 'mac-a'\n\
+             token_sha256 = '{SHA_A}'\n\
+             group = '{group_edge}'\n\
+             display_name = '{name_edge}'\n\
+             note = '{note_edge}'\n"
+        ))
+        .expect("exact max lengths are allowed");
+        assert_eq!(edge.hosts[0].group.as_deref(), Some(group_edge.as_str()));
+        assert_eq!(
+            edge.hosts[0].display_name.as_deref(),
+            Some(name_edge.as_str())
+        );
+        assert_eq!(edge.hosts[0].note.as_deref(), Some(note_edge.as_str()));
+
+        // 빈 값·공백뿐·길이 초과·제어 문자는 모두 거절합니다.
+        let with = |extra: &str| {
+            format!("db = 'x'\n[[hosts]]\nname = 'mac-a'\ntoken_sha256 = '{SHA_A}'\n{extra}\n")
+        };
+        let cases = [
+            (with("group = ''"), "group must not be empty"),
+            (with("group = '   '"), "group must not be empty"),
+            (
+                with(&format!(
+                    "group = '{}'",
+                    "g".repeat(MAX_HOST_GROUP_CHARS + 1)
+                )),
+                "at most 64",
+            ),
+            (with("group = \"mac\\nops\""), "control characters"),
+            (with("group = \"\\tmac\""), "control characters"),
+            (with("display_name = ''"), "display_name must not be empty"),
+            (
+                with("display_name = '   '"),
+                "display_name must not be empty",
+            ),
+            (
+                with(&format!(
+                    "display_name = '{}'",
+                    "한".repeat(MAX_HOST_DISPLAY_NAME_CHARS + 1)
+                )),
+                "at most 64",
+            ),
+            (
+                with("display_name = \"mac\\u001b[0m\""),
+                "control characters",
+            ),
+            (with("note = ''"), "note must not be empty"),
+            (with("note = '  '"), "note must not be empty"),
+            (
+                with(&format!(
+                    "note = '{}'",
+                    "메".repeat(MAX_HOST_NOTE_CHARS + 1)
+                )),
+                "at most 200",
+            ),
+            (with("note = \"줄1\\n줄2\""), "control characters"),
+            (with("note = \"메모\\r\""), "control characters"),
+        ];
+        for (src, needle) in cases {
+            let err = HubConfig::from_toml(&src).expect_err("must be rejected");
+            assert!(err.to_string().contains(needle), "{src:?} -> {err}");
+            assert!(err.to_string().contains("[[hosts]] entry 0"), "{err}");
+        }
     }
 
     #[test]

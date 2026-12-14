@@ -48,6 +48,7 @@ use crate::map::timeline::TimelineInput;
 use crate::map::timeline::ToolUse;
 use crate::map::timeline::timeline;
 
+use super::HostFilter;
 use super::SessionKind;
 use super::Store;
 use super::column;
@@ -205,7 +206,13 @@ impl Store {
                 &self.usage_providers,
                 false,
             )?;
-            let hosts = hosts_rows(&conn)?;
+            let hosts = hosts_rows(
+                &conn,
+                now,
+                self.configured_hosts.as_ref(),
+                &self.hub_version,
+                &HostFilter::default(),
+            )?;
             let links = read_map_links(&conn, now, include_links)?;
             return Ok(Ok(live_with_links(
                 &sessions,

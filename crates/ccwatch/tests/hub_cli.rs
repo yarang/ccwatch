@@ -221,7 +221,15 @@ async fn hub_serves_the_ui_and_stops_cleanly_on_sigterm() {
     assert!(!body(&index).contains("content-security-policy"), "{index}");
     let hosts = http_get(port, "/api/v1/hosts");
     assert_eq!(status(&hosts), 200);
-    assert!(body(&hosts).contains("\"hosts\":[]"), "{}", body(&hosts));
+    // M11 1단계: 시작 시 `hub.toml`의 기기가 미리 등록되어 `presence: "never"`로 보입니다.
+    let initial: serde_json::Value =
+        serde_json::from_str(body(&hosts)).expect("hosts response is json");
+    assert_eq!(initial["hub_version"], ccwatch_hub::HUB_VERSION);
+    assert_eq!(initial["hosts"].as_array().map(Vec::len), Some(1));
+    assert_eq!(initial["hosts"][0]["name"], HOST);
+    assert_eq!(initial["hosts"][0]["status"], "offline");
+    assert_eq!(initial["hosts"][0]["presence"], "never");
+    assert_eq!(initial["hosts"][0]["configured"], true);
     assert_eq!(status(&http_get(port, "/api/v1/sessions?all=1")), 200);
 
     // 쓰기 엔드포인트는 토큰을 검사합니다.

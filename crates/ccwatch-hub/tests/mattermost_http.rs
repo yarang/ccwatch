@@ -178,21 +178,14 @@ fn logs_since(logs: &Arc<Mutex<Vec<u8>>>, from: usize) -> String {
 // ---- 도구: 설정·상태 ----
 
 fn registered_hosts() -> Vec<HostEntry> {
-    [HostEntry {
-        name: MAC_B.to_owned(),
-        token_sha256: sha256_hex(TOKEN_MAC_B),
-    }]
-    .to_vec()
+    vec![HostEntry::new(MAC_B, sha256_hex(TOKEN_MAC_B))]
 }
 
 /// `/ccw map` 시험이 쓰는 기기 둘입니다: `mac-b`와 `mac-c`.
 fn map_hosts() -> Vec<HostEntry> {
     [(MAC_B, TOKEN_MAC_B), (MAC_C, TOKEN_MAC_C)]
         .into_iter()
-        .map(|(name, token)| HostEntry {
-            name: name.to_owned(),
-            token_sha256: sha256_hex(token),
-        })
+        .map(|(name, token)| HostEntry::new(name, sha256_hex(token)))
         .collect()
 }
 

@@ -25,7 +25,6 @@ use crate::sse::SseMessage;
 use crate::store::EVENT_DATA_FIELDS;
 use crate::store::LINEAGE_LIMIT;
 use crate::store::Store;
-use crate::store::host_json;
 use crate::store::load_host;
 use crate::store::load_session;
 use crate::store::save_session;
@@ -146,7 +145,7 @@ impl Store {
                 super::children_of_session(&conn, &session)?,
             );
             json["lineage"] = Value::Array(lineage(&conn, session_id)?);
-            json["host_info"] = host_json(&conn, &host)?;
+            json["host_info"] = self.host_json_row(&conn, &host, now)?;
             json["resume_command"] = Value::String(resume_command(&host.name, session_id));
             // 토큰 사용량(M8): 모델별 합계입니다. 사용량 행이 있을 때만 키가 있습니다.
             if let Some(usage) =

@@ -161,7 +161,7 @@ mod tests {
             before
         );
         assert_eq!(
-            hub.store.hosts_json().expect("hosts"),
+            hub.store.hosts_json(Timestamp::now()).expect("hosts"),
             Vec::<serde_json::Value>::new()
         );
     }

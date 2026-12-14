@@ -502,10 +502,7 @@ fn config(parts: &Parts, api_url: &str, channel: &str) -> HubConfig {
         listen: "127.0.0.1:9".parse().expect("addr"),
         db: parts.db.clone(),
         idle_after: TimeDuration::seconds(1_800),
-        hosts: vec![HostEntry {
-            name: MAC_B.to_owned(),
-            token_sha256: sha256_hex(TOKEN_MAC_B),
-        }],
+        hosts: vec![HostEntry::new(MAC_B, sha256_hex(TOKEN_MAC_B))],
         notify: None,
         dist: None,
         mattermost: Some(MattermostConfig {

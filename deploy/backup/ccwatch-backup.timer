@@ -1,0 +1,15 @@
+# ccwatch hub 일일 스냅샷 백업 타이머입니다.
+#
+# 매일 04:10(로컬 시각)에 0~5분 무작위 지연을 두고 ccwatch-backup.service를 실행합니다.
+# VM이 꺼져 있어 예정 시각을 놓친 경우 부팅 직후 누락분을 1회 실행합니다(Persistent=true).
+
+[Unit]
+Description=Run ccwatch hub daily backup
+
+[Timer]
+OnCalendar=*-*-* 04:10:00
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target

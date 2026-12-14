@@ -91,6 +91,10 @@ pub struct Heartbeat {
     /// 기기의 운영 체제입니다(`std::env::consts::OS`). 화면·운영 참고용입니다.
     #[serde(default)]
     pub os: Option<String>,
+    /// 기기의 CPU 아키텍처입니다(`std::env::consts::ARCH`: 예 `aarch64`, `x86_64`).
+    /// 옛 에이전트는 보내지 않으므로 기본값은 `None`입니다.
+    #[serde(default)]
+    pub arch: Option<String>,
     /// 기기가 할 수 있는 일입니다. 빠지면 "아무것도 없음"으로 읽습니다.
     #[serde(default)]
     pub capabilities: Capabilities,
@@ -947,6 +951,7 @@ mod tests {
             ts: Timestamp::parse("2026-12-04T05:12:33.120Z").expect("valid"),
             agent_version: "0.1.0".to_owned(),
             os: Some("macos".to_owned()),
+            arch: Some("aarch64".to_owned()),
             capabilities: Capabilities {
                 remote_actions: vec!["kill".to_owned(), "resume".to_owned()],
                 tmux: true,
@@ -971,6 +976,7 @@ mod tests {
                 "ts": "2026-12-04T05:12:33.120Z",
                 "agent_version": "0.1.0",
                 "os": "macos",
+                "arch": "aarch64",
                 "capabilities": {"remote_actions": ["kill", "resume"], "tmux": true},
                 "processes": [{
                     "pid": 22380,
@@ -996,7 +1002,7 @@ mod tests {
 
     #[test]
     fn heartbeat_tolerates_missing_optional_fields_and_unknown_ones() {
-        // 설계 §5.2 예시에는 `os`가 없습니다. 모르는 필드와 빠진 선택 필드는 넘어갑니다.
+        // 설계 §5.2 예시와 옛 에이전트에는 `os`·`arch`가 없습니다. 모르는 필드와 빠진 선택 필드는 넘어갑니다.
         let minimal = json!({
             "v": 1, "host": "mac-b", "ts": "2026-12-04T05:12:33.120Z", "agent_version": "0.1.0",
             "future_field": {"x": 1},
@@ -1005,6 +1011,7 @@ mod tests {
         let heartbeat: Heartbeat = serde_json::from_value(minimal).expect("deserializable");
         assert_eq!(heartbeat.v, 1);
         assert_eq!(heartbeat.os, None);
+        assert_eq!(heartbeat.arch, None);
         assert_eq!(heartbeat.capabilities, Capabilities::default());
         assert_eq!(heartbeat.processes.len(), 1);
         assert_eq!(heartbeat.processes[0].proc_start, None);
@@ -1014,6 +1021,56 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&heartbeat).expect("serializable"))
                 .expect("deserializable");
         assert_eq!(back, heartbeat);
+    }
+
+    #[test]
+    fn heartbeat_arch_is_wire_compatible_in_both_directions() {
+        // 1) 옛 에이전트(arch 없음) → 새 허브
+        let old_agent_json = json!({
+            "v": 1,
+            "host": "linux-a",
+            "ts": "2026-12-04T05:12:33.120Z",
+            "agent_version": "0.1.0+old0000",
+            "os": "linux",
+            "capabilities": {"remote_actions": [], "tmux": false},
+            "processes": []
+        });
+        let parsed: Heartbeat = serde_json::from_value(old_agent_json).expect("old agent parses");
+        assert_eq!(parsed.os.as_deref(), Some("linux"));
+        assert_eq!(parsed.arch, None);
+
+        // 2) 새 에이전트(arch 있음) → 옛 허브(arch 필드 없음)
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        struct LegacyHubHeartbeat {
+            v: u32,
+            host: String,
+            ts: Timestamp,
+            agent_version: String,
+            #[serde(default)]
+            os: Option<String>,
+            #[serde(default)]
+            capabilities: Capabilities,
+            #[serde(default)]
+            processes: Vec<Process>,
+        }
+        let new_agent = Heartbeat {
+            v: HEARTBEAT_VERSION,
+            host: "mac-a".to_owned(),
+            ts: Timestamp::parse("2026-12-04T05:12:33.120Z").expect("valid"),
+            agent_version: "0.1.0+new1234".to_owned(),
+            os: Some("macos".to_owned()),
+            arch: Some("aarch64".to_owned()),
+            capabilities: Capabilities::default(),
+            processes: Vec::new(),
+        };
+        let wire = serde_json::to_string(&new_agent).expect("serializable");
+        assert!(wire.contains("\"arch\":\"aarch64\""), "{wire}");
+        let legacy: LegacyHubHeartbeat =
+            serde_json::from_str(&wire).expect("legacy hub ignores unknown arch");
+        assert_eq!(legacy.v, HEARTBEAT_VERSION);
+        assert_eq!(legacy.host, "mac-a");
+        assert_eq!(legacy.agent_version, "0.1.0+new1234");
+        assert_eq!(legacy.os.as_deref(), Some("macos"));
     }
 
     #[test]

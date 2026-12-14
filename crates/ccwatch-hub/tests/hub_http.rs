@@ -62,10 +62,7 @@ fn the_process_start_constant_matches_its_wire_string() {
 fn registered_hosts() -> Vec<HostEntry> {
     [("mac-b", TOKEN_MAC_B), ("mac-c", TOKEN_MAC_C)]
         .into_iter()
-        .map(|(name, token)| HostEntry {
-            name: name.to_owned(),
-            token_sha256: sha256_hex(token),
-        })
+        .map(|(name, token)| HostEntry::new(name, sha256_hex(token)))
         .collect()
 }
 
@@ -1169,8 +1166,10 @@ async fn the_sweeper_takes_hosts_offline_after_the_interval() {
             .json()
             .await
             .expect("json");
-        hosts["hosts"][0]["status"]
-            .as_str()
+        hosts["hosts"]
+            .as_array()
+            .and_then(|list| list.iter().find(|row| row["name"] == "mac-c"))
+            .and_then(|row| row["status"].as_str())
             .unwrap_or_default()
             .to_owned()
     }
@@ -1349,4 +1348,225 @@ async fn sessions_endpoint_filters_by_parent_query_parameter() {
     // 중복 `parent` 매개변수는 400.
     let (status, _) = read("/api/v1/sessions?parent=a&parent=b").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosts_endpoint_exposes_m11_metadata_filters_and_removed_host_history() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("hub.db");
+    let token_a = "token-for-mac-a";
+    let token_b = "token-for-linux-a";
+    let token_c = "token-for-linux-b";
+    let initial_hosts = vec![
+        HostEntry {
+            name: "mac-a".to_owned(),
+            token_sha256: sha256_hex(token_a),
+            group: Some("mac".to_owned()),
+            display_name: Some("맥 에이".to_owned()),
+            note: Some("ARM 빌드 기기".to_owned()),
+        },
+        HostEntry {
+            name: "linux-a".to_owned(),
+            token_sha256: sha256_hex(token_b),
+            group: Some("cloud".to_owned()),
+            display_name: None,
+            note: Some("Ubuntu 서버".to_owned()),
+        },
+        HostEntry::new("linux-b", sha256_hex(token_c)),
+    ];
+    let handle = serve_on(
+        "127.0.0.1:0".parse().expect("addr"),
+        db.clone(),
+        initial_hosts,
+        HubOptions::default(),
+    )
+    .await;
+    let base = format!("http://{}", handle.local_addr);
+    let client = reqwest::Client::new();
+
+    // 1) 시작 직후: `hub.toml`에 적힌 3대가 모두 `presence: "never"`로 보입니다.
+    let initial: Value = client
+        .get(format!("{base}/api/v1/hosts"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(initial["hub_version"], ccwatch_hub::HUB_VERSION);
+    let list = initial["hosts"].as_array().expect("hosts array");
+    assert_eq!(list.len(), 3);
+    for row in list {
+        assert_eq!(row["configured"], true);
+        assert_eq!(row["status"], "offline");
+        assert_eq!(row["presence"], "never");
+        assert_eq!(row["outdated"], Value::Null);
+        assert_eq!(row["first_seen_at"], Value::Null);
+        assert_eq!(row["sessions_24h"], 0);
+    }
+
+    // 2) `mac-a`: 새 에이전트(arch + 현재 허브와 같은 버전) 하트비트
+    let new_beat = json!({
+        "v": HEARTBEAT_VERSION,
+        "host": "mac-a",
+        "ts": Timestamp::now().to_string(),
+        "agent_version": ccwatch_hub::HUB_VERSION,
+        "os": "macos",
+        "arch": "aarch64",
+        "capabilities": {"remote_actions": [], "tmux": false},
+        "processes": [],
+    });
+    let resp = client
+        .post(format!("{base}/api/v1/heartbeat"))
+        .bearer_auth(token_a)
+        .json(&new_beat)
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 3) `linux-a`: 옛 에이전트(arch 필드 없음 + 구버전) 하트비트
+    let old_beat = json!({
+        "v": HEARTBEAT_VERSION,
+        "host": "linux-a",
+        "ts": Timestamp::now().to_string(),
+        "agent_version": "0.1.0+old0000",
+        "os": "linux",
+        "capabilities": {"remote_actions": [], "tmux": false},
+        "processes": [],
+    });
+    let resp = client
+        .post(format!("{base}/api/v1/heartbeat"))
+        .bearer_auth(token_b)
+        .json(&old_beat)
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let all: Value = client
+        .get(format!("{base}/api/v1/hosts"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let hosts = all["hosts"].as_array().expect("hosts");
+    let find = |name: &str| {
+        hosts
+            .iter()
+            .find(|h| h["name"] == name)
+            .expect("host present")
+    };
+    let ma = find("mac-a");
+    assert_eq!(ma["display_name"], "맥 에이");
+    assert_eq!(ma["group"], "mac");
+    assert_eq!(ma["note"], "ARM 빌드 기기");
+    assert_eq!(ma["arch"], "aarch64");
+    assert_eq!(ma["outdated"], false);
+    assert_eq!(ma["presence"], "online");
+    assert_eq!(ma["status"], "online");
+    assert!(ma["first_seen_at"].is_string());
+
+    let la = find("linux-a");
+    assert_eq!(la["display_name"], "linux-a");
+    assert_eq!(la["group"], "cloud");
+    assert_eq!(la["arch"], Value::Null);
+    assert_eq!(la["outdated"], true);
+    assert_eq!(la["presence"], "online");
+
+    let lb = find("linux-b");
+    assert_eq!(lb["group"], Value::Null);
+    assert_eq!(lb["note"], Value::Null);
+    assert_eq!(lb["presence"], "never");
+    assert_eq!(lb["outdated"], Value::Null);
+
+    // 4) 쿼리 필터 검증
+    let names_for = |query: &str| {
+        let client = client.clone();
+        let url = format!("{base}/api/v1/hosts?{query}");
+        async move {
+            let resp = client.get(url).send().await.expect("get");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let json: Value = resp.json().await.expect("json");
+            json["hosts"]
+                .as_array()
+                .expect("hosts")
+                .iter()
+                .map(|row| row["name"].as_str().expect("name").to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(names_for("group=mac").await, ["mac-a"]);
+    assert_eq!(names_for("presence=never").await, ["linux-b"]);
+    assert_eq!(names_for("presence=online").await, ["linux-a", "mac-a"]);
+    assert_eq!(names_for("status=offline").await, ["linux-b"]);
+    assert_eq!(names_for("arch=aarch64").await, ["mac-a"]);
+    assert_eq!(names_for("outdated=1").await, ["linux-a"]);
+    assert_eq!(
+        names_for("outdated=0").await,
+        ["linux-a", "linux-b", "mac-a"]
+    );
+    assert_eq!(names_for("q=arm").await, ["mac-a"]);
+    assert_eq!(names_for("q=%EB%A7%A5").await, ["mac-a"]);
+    assert_eq!(names_for("q=UBUNTU").await, ["linux-a"]);
+    assert_eq!(names_for("group=cloud&outdated=1").await, ["linux-a"]);
+
+    // 잘못된 필터 값은 400과 분명한 오류 메시지
+    for bad in [
+        "presence=bogus",
+        "status=never",
+        "status=stale",
+        "outdated=2",
+        "outdated=yes",
+        "presence=online&presence=never",
+        "q=%ZZ",
+    ] {
+        let resp = client
+            .get(format!("{base}/api/v1/hosts?{bad}"))
+            .send()
+            .await
+            .expect("get");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
+        let body: Value = resp.json().await.expect("error json");
+        assert!(
+            body["error"].as_str().is_some_and(|s| !s.is_empty()),
+            "{bad} -> {body}"
+        );
+    }
+
+    handle.stop().await.expect("stop");
+
+    // 5) `mac-a`를 `hub.toml`에서 제거하고 재시작: 행은 유지되고 `configured: false`
+    let restarted = serve_on(
+        "127.0.0.1:0".parse().expect("addr"),
+        db,
+        vec![HostEntry::new("linux-a", sha256_hex(token_b))],
+        HubOptions::default(),
+    )
+    .await;
+    let base2 = format!("http://{}", restarted.local_addr);
+    let after: Value = client
+        .get(format!("{base2}/api/v1/hosts"))
+        .send()
+        .await
+        .expect("get")
+        .json()
+        .await
+        .expect("json");
+    let rows = after["hosts"].as_array().expect("hosts");
+    assert_eq!(rows.len(), 3);
+    let ma_after = rows.iter().find(|h| h["name"] == "mac-a").expect("mac-a");
+    assert_eq!(ma_after["configured"], false);
+    assert_eq!(ma_after["group"], Value::Null);
+    assert_eq!(ma_after["note"], Value::Null);
+    assert_eq!(ma_after["display_name"], "mac-a");
+    assert_eq!(ma_after["arch"], "aarch64");
+    let la_after = rows
+        .iter()
+        .find(|h| h["name"] == "linux-a")
+        .expect("linux-a");
+    assert_eq!(la_after["configured"], true);
+    restarted.stop().await.expect("stop");
 }

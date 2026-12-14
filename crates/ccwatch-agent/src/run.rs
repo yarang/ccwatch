@@ -184,6 +184,7 @@ pub(crate) async fn send_heartbeat(
         host,
         AGENT_VERSION,
         crate::heartbeat::os_name(),
+        crate::heartbeat::arch_name(),
         &processes,
         Some(registry),
         capabilities,

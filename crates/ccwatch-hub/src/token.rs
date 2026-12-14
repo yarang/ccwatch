@@ -76,10 +76,7 @@ mod tests {
     use super::*;
 
     fn host(name: &str, token: &str) -> HostEntry {
-        HostEntry {
-            name: name.to_owned(),
-            token_sha256: sha256_hex(token),
-        }
+        HostEntry::new(name, sha256_hex(token))
     }
 
     #[test]

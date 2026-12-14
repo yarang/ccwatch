@@ -60,6 +60,7 @@ impl AppState {
     /// 저장소·기기 목록·종료 신호로 상태를 만듭니다. 내보내기와 Mattermost 슬래시
     /// 명령은 꺼져 있습니다.
     pub fn new(store: Store, hosts: Vec<HostEntry>, shutdown: watch::Receiver<bool>) -> Self {
+        let store = store.with_configured_hosts_if_unset(&hosts);
         Self {
             store: Arc::new(store),
             hosts: Arc::from(hosts),

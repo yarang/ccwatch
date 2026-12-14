@@ -778,10 +778,7 @@ mod tests {
                 _dir: dir,
                 store,
                 fake: Arc::new(FakeApi::new()),
-                host: HostEntry {
-                    name: "mac-b".to_owned(),
-                    token_sha256: "x".repeat(64),
-                },
+                host: HostEntry::new("mac-b", "x".repeat(64)),
                 seq: 0,
             }
         }

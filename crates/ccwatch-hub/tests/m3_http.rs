@@ -58,17 +58,10 @@ const MAC_B_AUTH: (&str, &str) = ("authorization", "Bearer token-for-mac-b");
 const MAC_C_AUTH: (&str, &str) = ("authorization", "Bearer token-for-mac-c");
 
 fn registered_hosts() -> Vec<HostEntry> {
-    [
-        HostEntry {
-            name: MAC_B.to_owned(),
-            token_sha256: sha256_hex(TOKEN_MAC_B),
-        },
-        HostEntry {
-            name: MAC_C.to_owned(),
-            token_sha256: sha256_hex(TOKEN_MAC_C),
-        },
+    vec![
+        HostEntry::new(MAC_B, sha256_hex(TOKEN_MAC_B)),
+        HostEntry::new(MAC_C, sha256_hex(TOKEN_MAC_C)),
     ]
-    .to_vec()
 }
 
 /// 봉투의 일련 번호를 돌립니다. 같은 기기에서 같은 `seq`는 중복으로 버려지므로 봉투마다

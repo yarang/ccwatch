@@ -211,6 +211,8 @@ pub async fn serve(
     let store = {
         let path = config.db.clone();
         let idle_after = config.idle_after;
+        let providers = config.usage.providers.clone();
+        let hosts = config.hosts.clone();
         let alerts = notify.as_ref().map(|notify| AlertOptions {
             recovery: notify.recovery,
             ui_base_url: notify.ui_base_url.clone(),
@@ -220,13 +222,18 @@ pub async fn serve(
             headless: notify.headless,
             wake: wake.clone(),
         });
-        tokio::task::spawn_blocking(move || Store::open_with_alerts(&path, idle_after, alerts))
-            .await
-            .map_err(|_| HubError::TaskPanicked)??
+        tokio::task::spawn_blocking(move || {
+            // 모델 이름으로 제공자를 정하는 운영자의 규칙(M8 2단계)을 넣고,
+            // `hub.toml`의 모든 기기를 `hosts` 표에 미리 올려 둡니다(M11 1단계).
+            // 아직 하트비트가 없는 기기도 `presence: "never"`로 목록에 보이게 하기
+            // 위해서이며, 이미 있는 기기의 하트비트 정보는 건드리지 않습니다.
+            Store::open_with_alerts(&path, idle_after, alerts)?
+                .with_usage_providers(providers)
+                .sync_configured_hosts(&hosts)
+        })
+        .await
+        .map_err(|_| HubError::TaskPanicked)??
     };
-    // 모델 이름으로 제공자를 정하는 운영자의 규칙입니다(M8 2단계). 사용량을 읽는
-    // 저장소 메서드가 모두 이 표를 쓰므로 화면을 내기 전에 넣습니다.
-    let store = store.with_usage_providers(config.usage.providers.clone());
     let (shutdown, shutdown_rx) = watch::channel(false);
     let state = AppState::new(store, config.hosts, shutdown_rx.clone())
         .with_dist(config.dist.clone())

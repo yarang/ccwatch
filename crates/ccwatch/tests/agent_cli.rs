@@ -237,8 +237,14 @@ async fn check_exits_1_and_names_the_missing_hash_on_a_401() {
             && !stderr.contains("a-token-the-hub-does-not-know"),
         "the token never reaches the output: {stdout}{stderr}"
     );
-    // 허브는 그 하트비트를 받지 않았습니다.
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM hosts"), 0);
+    // 허브는 그 하트비트를 받지 않았습니다(`hub.toml`에 등록된 기기 행은 `never`로만 있습니다).
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM hosts WHERE last_heartbeat_at IS NOT NULL"
+        ),
+        0
+    );
     hub.stop().await.expect("a graceful stop");
 }
 

@@ -40,11 +40,7 @@ const PROC_START: &str = "2024-12-01T16:24:02Z";
 const UI_HEADER: (&str, &str) = ("x-requested-with", "ccwatch");
 
 fn registered_hosts() -> Vec<HostEntry> {
-    [HostEntry {
-        name: "mac-b".to_owned(),
-        token_sha256: sha256_hex(TOKEN_MAC_B),
-    }]
-    .to_vec()
+    vec![HostEntry::new("mac-b", sha256_hex(TOKEN_MAC_B))]
 }
 
 /// 이벤트 봉투입니다. 이벤트 시각은 지금으로부터 몇 분 전부터 `seq`초 간격입니다.

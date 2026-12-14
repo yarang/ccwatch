@@ -186,10 +186,7 @@ struct Hub {
 }
 
 fn host_entry(name: &str) -> HostEntry {
-    HostEntry {
-        name: name.to_owned(),
-        token_sha256: sha256_hex(TOKEN),
-    }
+    HostEntry::new(name, sha256_hex(TOKEN))
 }
 
 impl Hub {
